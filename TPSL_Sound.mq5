@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| TPSL_Sound.mq5  v3.22  (TAN_CUSTOM_CHART)                         |
+//| TPSL_Sound.mq5  v3.23  (TAN_CUSTOM_CHART)                         |
 //| - Geser chart bebas atas-bawah (Shift + drag, bisa diatur)        |
 //| - Suara saat posisi kena TP / SL / Stop Out                       |
 //| - Suara saat TP/SL posisi digeser                                 |
@@ -21,6 +21,7 @@
 //| - Tombol HISTORY: panel trade tutup hari ini, kanan kartu (v3.20) |
 //| - Fix: compile error nama variabel ganda di SET BE (v3.21)        |
 //| - Auto BE sekali per posisi; SL boleh dilonggarkan manual (v3.22) |
+//| - Running P/L hari ini: P/L tutup + floating posisi (v3.23)       |
 //| - Untung/rugi di garis SL & TP kalau tersentuh                    |
 //| - P/L hari ini + progres target harian                            |
 //| - Rem harian: kunci entry baru saat batas rugi / target tercapai  |
@@ -30,7 +31,7 @@
 //| Pasang di SATU chart saja, yaitu chart simbol yang ditradingkan.  |
 //+------------------------------------------------------------------+
 #property copyright   "Tan"
-#property version     "3.22"
+#property version     "3.23"
 #property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, Set BE, Partial, info P/L & risk, history hari ini, rem harian, berita, Close All, Update EA."
 
 #include <Trade\Trade.mqh>
@@ -73,7 +74,7 @@ input bool   ShowLinePrice = true;          // Tulis harga di label garis entry 
 input int    PL_FontSize = 10;              // Ukuran huruf
 input color  PL_ColorUp  = clrLime;         // Warna saat plus
 input color  PL_ColorDn  = clrTomato;       // Warna saat minus
-input bool   ShowToday       = true;        // Tampilkan P/L hari ini (sudah tutup, termasuk komisi & swap)
+input bool   ShowToday       = true;        // Tampilkan P/L hari ini (tutup, termasuk komisi & swap) + running
 input bool   TodayAllSymbols = true;        // true = semua simbol di akun, false = hanya simbol chart ini
 input double DailyTargetPct  = 3.0;         // Target harian (% balance awal hari; 0 = tanpa target)
 input double IDR_Rate        = 14000;       // Kurs rupiah untuk P/L hari ini (0 = tidak ditampilkan)
@@ -650,6 +651,18 @@ double DayPctWithFloating()
   {
    double base = AccountInfoDouble(ACCOUNT_BALANCE) - g_todayPL;
    return(base > 0 ? (g_todayPL + FloatingScope()) / base * 100.0 : 0);
+  }
+
+// " (+0.18% / 3%)": persen hari ini + target harian (kalau DailyTargetPct > 0)
+string DayPctText(const double pct)
+  {
+   string s = " (" + Signed(pct, 2) + "%";
+   if(DailyTargetPct > 0)
+     {
+      int td = (MathAbs(DailyTargetPct - MathRound(DailyTargetPct)) < 1e-9) ? 0 : 1;
+      s += " / " + DoubleToString(DailyTargetPct, td) + "%";
+     }
+   return(s + ")");
   }
 
 string GVName(const string key)
@@ -2202,22 +2215,32 @@ void UpdatePL()
       CardHeader("HARI INI");
       if(ShowToday)
         {
-         string txt = Money(g_todayPL) + " (" + Signed(g_todayPct, 2) + "%";
-         if(DailyTargetPct > 0)
-           {
-            int td = (MathAbs(DailyTargetPct - MathRound(DailyTargetPct)) < 1e-9) ? 0 : 1;
-            txt += " / " + DoubleToString(DailyTargetPct, td) + "%";
-           }
-         txt += ")";
-         color clr = PLColor(g_todayPL);
+         bool   idr = (IDR_Rate > 0 && AccountInfoString(ACCOUNT_CURRENCY) == "USD");
+         string txt = Money(g_todayPL) + DayPctText(g_todayPct);
+         color  clr = PLColor(g_todayPL);
          if(DailyTargetPct > 0 && g_todayPct >= DailyTargetPct)
            {
             clr = clrGold;
             txt += " TERCAPAI";
            }
-         CardRow("P/L", txt, clr);
-         if(IDR_Rate > 0 && AccountInfoString(ACCOUNT_CURRENCY) == "USD")
-            CardRow("P/L (Rp)", Rupiah(g_todayPL), clr);
+         CardRow("P/L tutup", txt, clr);
+         if(idr)
+            CardRow("Rp tutup", Rupiah(g_todayPL), clr);
+
+         // running = P/L tutup + floating posisi yang masih terbuka (cakupan sama dengan rem harian).
+         // Hanya tampil kalau ada posisi terbuka; tanpa posisi, running = P/L tutup.
+         bool hasOpen = (TodayAllSymbols ? PositionsTotal() > 0 : n > 0);
+         if(hasOpen)
+           {
+            double running = g_todayPL + FloatingScope();
+            double runPct  = DayPctWithFloating();
+            color  rclr    = PLColor(running);
+            if(DailyTargetPct > 0 && runPct >= DailyTargetPct)
+               rclr = clrGold;   // kalau semua ditutup sekarang, target harian tercapai
+            CardRow("Running", Money(running) + DayPctText(runPct), rclr);
+            if(idr)
+               CardRow("Rp running", Rupiah(running), rclr);
+           }
          CardRow("Trade", IntegerToString(g_todayTrades), Card_TextColor);
         }
       if(showLimit)
@@ -3219,7 +3242,7 @@ int OnInit()
    TrailInit();
    PartialInit();
    HistInit();
-   PrintFormat("TPSL_Sound v3.22 aktif untuk %s. Trailing stop %s. PARTIAL %s. History %s.", _Symbol,
+   PrintFormat("TPSL_Sound v3.23 aktif untuk %s. Trailing stop %s. PARTIAL %s. History %s.", _Symbol,
                g_tsOn ? "ON" : "OFF", PartialText(), g_histOn ? "ON" : "OFF");
    ApplyAutoSLTP();
    RecalcToday();
