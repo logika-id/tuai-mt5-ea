@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| TPSL_Sound.mq5  v3.20  (TAN_CUSTOM_CHART)                         |
+//| TPSL_Sound.mq5  v3.21  (TAN_CUSTOM_CHART)                         |
 //| - Geser chart bebas atas-bawah (Shift + drag, bisa diatur)        |
 //| - Suara saat posisi kena TP / SL / Stop Out                       |
 //| - Suara saat TP/SL posisi digeser                                 |
@@ -19,6 +19,7 @@
 //| - Tombol SET BE: SL ke titik impas, gabungan kalau >1 (v3.00)     |
 //| - Tombol PARTIAL: tutup sebagian, isian persen atau lot (v3.10)   |
 //| - Tombol HISTORY: panel trade tutup hari ini, kanan kartu (v3.20) |
+//| - Fix: compile error nama variabel ganda di SET BE (v3.21)        |
 //| - Untung/rugi di garis SL & TP kalau tersentuh                    |
 //| - P/L hari ini + progres target harian                            |
 //| - Rem harian: kunci entry baru saat batas rugi / target tercapai  |
@@ -28,7 +29,7 @@
 //| Pasang di SATU chart saja, yaitu chart simbol yang ditradingkan.  |
 //+------------------------------------------------------------------+
 #property copyright   "Tan"
-#property version     "3.20"
+#property version     "3.21"
 #property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, Set BE, Partial, info P/L & risk, history hari ini, rem harian, berita, Close All, Update EA."
 
 #include <Trade\Trade.mqh>
@@ -2637,8 +2638,8 @@ void SetBEClicked()
    SetBE(true);
   }
 
-// ask = true: tampilkan konfirmasi Yes/No (tombol SET BE); false: langsung pasang (otomatis setelah PARTIAL)
-bool SetBE(const bool ask)
+// confirm = true: tampilkan konfirmasi Yes/No (tombol SET BE); false: langsung pasang (otomatis setelah PARTIAL)
+bool SetBE(const bool confirm)
   {
    if(!TradeAllowed())
      {
@@ -2692,14 +2693,14 @@ bool SetBE(const bool ask)
      {
       string msg = (nope == "") ? "Tidak ada posisi " + _Symbol + "." : "SL impas belum bisa dipasang:\n\n" + nope;
       Print("SET BE: " + msg);
-      if(ask)
+      if(confirm)
          MessageBox(msg, "SET BE", MB_OK | MB_ICONINFORMATION);
       else if(nope != "")
          Alert("PARTIAL selesai, tapi SL impas untuk sisa posisi belum bisa dipasang (harga belum melewati titik impas). Detail di tab Experts.");
       return(false);
      }
 
-   if(ask)
+   if(confirm)
      {
       string q = "Geser SL ke titik impas:\n\n" + lines;
       if(nope != "")
@@ -3167,7 +3168,7 @@ int OnInit()
    TrailInit();
    PartialInit();
    HistInit();
-   PrintFormat("TPSL_Sound v3.20 aktif untuk %s. Trailing stop %s. PARTIAL %s. History %s.", _Symbol,
+   PrintFormat("TPSL_Sound v3.21 aktif untuk %s. Trailing stop %s. PARTIAL %s. History %s.", _Symbol,
                g_tsOn ? "ON" : "OFF", PartialText(), g_histOn ? "ON" : "OFF");
    ApplyAutoSLTP();
    RecalcToday();
