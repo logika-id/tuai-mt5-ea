@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| TPSL_Sound.mq5  v2.50  (TAN_CUSTOM_CHART)                         |
+//| TPSL_Sound.mq5  v2.60  (TAN_CUSTOM_CHART)                         |
 //| - Geser chart bebas atas-bawah (Shift + drag, bisa diatur)        |
 //| - Suara saat posisi kena TP / SL / Stop Out                       |
 //| - Suara saat TP/SL posisi digeser                                 |
@@ -11,6 +11,7 @@
 //| - P/L hari ini juga dalam rupiah, kurs tetap (v2.30)              |
 //| - Label garis tidak menimpa kartu & tidak saling tumpuk (v2.40)   |
 //| - Rugi floating = peringatan; kunci hanya dari rugi tutup (v2.50) |
+//| - Tombol UPDATE EA: git pull + compile langsung dari chart (v2.60)|
 //| - Untung/rugi di garis SL & TP kalau tersentuh                    |
 //| - P/L hari ini + progres target harian                            |
 //| - Rem harian: kunci entry baru saat batas rugi / target tercapai  |
@@ -20,10 +21,15 @@
 //| Pasang di SATU chart saja, yaitu chart simbol yang ditradingkan.  |
 //+------------------------------------------------------------------+
 #property copyright   "Tan"
-#property version     "2.50"
-#property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, info P/L & risk, rem harian, berita, Close All."
+#property version     "2.60"
+#property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, info P/L & risk, rem harian, berita, Close All, Update EA."
 
 #include <Trade\Trade.mqh>
+
+// hanya untuk tombol UPDATE EA (menjalankan update.bat); dipanggil hanya kalau 'Allow DLL imports' dicentang
+#import "shell32.dll"
+long ShellExecuteW(long hwnd, string lpOperation, string lpFile, string lpParameters, string lpDirectory, int nShowCmd);
+#import
 
 enum ENUM_PAN_MODE
   {
@@ -94,6 +100,9 @@ input bool   CloseAll_Pending    = false;   // Ikut hapus pending order
 input bool   CloseAll_Confirm    = true;    // Minta konfirmasi Yes/No sebelum menutup
 input int    CloseAll_Deviation  = 50;      // Slippage maksimum (point; 50 = $0.50 di XAUUSD)
 
+input group "Tombol Update EA"
+input bool   ShowUpdateBtn       = true;    // Tombol UPDATE EA: git pull + compile (butuh 'Allow DLL imports')
+
 input group "Auto Breakeven + Trailing (hanya simbol chart ini)"
 input bool   BE_Enable     = true;          // Aktifkan auto breakeven
 input double BE_Trigger    = 1.5;           // Pindah SL ke entry saat harga sudah untung >= ini ($1.5)
@@ -111,6 +120,7 @@ input string BE_Sound      = "news.wav";    // Suara saat breakeven terpasang ("
 #define PFX_SL    "TPSLPL_sl_"
 #define PFX_TP    "TPSLPL_tp_"
 #define BTN_CLOSE "TPSLPL_btn_close"
+#define BTN_UPDATE "TPSLPL_btn_update"
 
 CTrade trade;
 ulong  g_done[];       // tiket yang sudah diurus SL/TP otomatis (berhasil atau menyerah)
@@ -1673,7 +1683,7 @@ void UpdatePL()
      }
 
    int bottom = CardDraw();
-   DrawCloseButton(bottom + 6);
+   DrawButtons(bottom + 6);
    LineLabelsDraw(chartH);   // terakhir: zona kartu & tombol sudah diketahui
    ChartRedraw(0);
   }
@@ -1709,50 +1719,116 @@ void CountScope(int &nPos, int &nOrd, double &pl)
         }
   }
 
-void DrawCloseButton(const int y)
+// satu tombol di pojok kanan atas; x = jarak tepi kanan chart ke sisi kiri tombol
+void DrawButton(const string name, const int x, const int y, const int w, const int h, const string text,
+                const color bg, const color fg, const color border)
   {
+   if(ObjectFind(0, name) < 0)
+     {
+      ObjectCreate(0, name, OBJ_BUTTON, 0, 0, 0);
+      ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+      ObjectSetString(0, name, OBJPROP_FONT, "Arial Bold");
+      ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 9);
+      ObjectSetInteger(0, name, OBJPROP_STATE, false);
+     }
+   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, fg);
+   ObjectSetInteger(0, name, OBJPROP_BORDER_COLOR, border);
+   ObjectSetInteger(0, name, OBJPROP_ZORDER, 100);   // klik selalu jatuh ke tombol walau ada label di atasnya
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, name, OBJPROP_YSIZE, h);
+   ObjectSetString(0, name, OBJPROP_TEXT, text);
+  }
+
+// baris tombol di bawah kartu: [UPDATE EA] [CLOSE ALL]
+// posisi masing-masing TETAP (UPDATE EA tidak bergeser ke slot CLOSE ALL saat CLOSE ALL sembunyi) supaya tidak salah klik
+void DrawButtons(const int y)
+  {
+   double sc   = ScreenDpi() / 96.0;
+   int    h    = (int)MathRound(24 * sc);
+   int    wC   = (int)MathRound(120 * sc);
+   int    wU   = (int)MathRound(90 * sc);
+   int    gap  = (int)MathRound(6 * sc);
+   int    xC   = 10 + wC;            // CLOSE ALL: 10 piksel dari tepi kanan chart
+   int    xU   = xC + gap + wU;      // UPDATE EA: di kiri slot CLOSE ALL
+   int    left = 0;
+
    int    nPos, nOrd;
    double pl;
    CountScope(nPos, nOrd, pl);
-   if(!ShowCloseAll || (nPos == 0 && nOrd == 0))
+   if(ShowCloseAll && (nPos > 0 || nOrd > 0))
      {
+      DrawButton(BTN_CLOSE, xC, y, wC, h, StringFormat("CLOSE ALL (%d)", nPos + nOrd), clrFireBrick, clrWhite, clrMaroon);
+      left = xC;
+     }
+   else
       ObjectDelete(0, BTN_CLOSE);   // tidak ada yang bisa ditutup -> tombol disembunyikan
-      g_btnTop = 0;
-      g_btnBot = 0;
+
+   if(ShowUpdateBtn)
+     {
+      DrawButton(BTN_UPDATE, xU, y, wU, h, "UPDATE EA", C'45,52,64', Card_TextColor, Card_BorderColor);
+      left = xU;
+     }
+   else
+      ObjectDelete(0, BTN_UPDATE);
+
+   // catat zona tombol supaya label garis harga tidak menimpanya
+   g_btnTop  = (left > 0) ? y : 0;
+   g_btnBot  = (left > 0) ? y + h : 0;
+   g_btnLeft = left;
+  }
+
+//====================================================================
+//  TOMBOL UPDATE EA
+//  Menjalankan update.bat di folder EA ini (git pull + compile). Setelah
+//  compile sukses MT5 sendiri memuat ulang EA di chart (REASON_RECOMPILE).
+//====================================================================
+// folder tempat .ex5 EA ini berada, mis. ...\MQL5\Experts\tuai-mt5-ea
+string ProgramDir()
+  {
+   string p   = MQLInfoString(MQL_PROGRAM_PATH);
+   int    pos = -1;
+   int    k   = StringFind(p, "\\");
+   while(k >= 0)
+     {
+      pos = k;
+      k   = StringFind(p, "\\", k + 1);
+     }
+   return(pos >= 0 ? StringSubstr(p, 0, pos) : p);
+  }
+
+void UpdateClicked()
+  {
+   if(!MQLInfoInteger(MQL_DLLS_ALLOWED))
+     {
+      Alert("UPDATE EA butuh izin DLL: buka properti EA di chart (klik kanan > Expert Advisors > Properties), "
+            + "centang 'Allow DLL imports', OK, lalu klik UPDATE EA lagi.");
       return;
      }
 
-   int dpi = TerminalInfoInteger(TERMINAL_SCREEN_DPI);
-   if(dpi <= 0)
-      dpi = 96;
-   double sc = dpi / 96.0;
-   int    w  = (int)MathRound(120 * sc);
-   int    h  = (int)MathRound(24 * sc);
-
-   if(ObjectFind(0, BTN_CLOSE) < 0)
+   string dir = ProgramDir();
+   string bat = dir + "\\update.bat";
+   string q   = "Tarik versi terbaru EA dari GitHub lalu compile?\n\n" + bat +
+                "\n\nKalau compile sukses, EA di chart dimuat ulang otomatis. Posisi & order tidak disentuh.";
+   if(MessageBox(q, "UPDATE EA", MB_YESNO | MB_ICONQUESTION) != IDYES)
      {
-      ObjectCreate(0, BTN_CLOSE, OBJ_BUTTON, 0, 0, 0);
-      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
-      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_SELECTABLE, false);
-      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_HIDDEN, true);
-      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_BGCOLOR, clrFireBrick);
-      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_COLOR, clrWhite);
-      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_BORDER_COLOR, clrMaroon);
-      ObjectSetString(0, BTN_CLOSE, OBJPROP_FONT, "Arial Bold");
-      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_FONTSIZE, 9);
-      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_STATE, false);
+      Print("UPDATE EA dibatalkan.");
+      return;
      }
-   ObjectSetInteger(0, BTN_CLOSE, OBJPROP_ZORDER, 100);         // klik selalu jatuh ke tombol walau ada label di atasnya
-   ObjectSetInteger(0, BTN_CLOSE, OBJPROP_XDISTANCE, w + 10);   // pojok kanan: jarak diukur ke sisi kiri tombol
-   ObjectSetInteger(0, BTN_CLOSE, OBJPROP_YDISTANCE, y);
-   ObjectSetInteger(0, BTN_CLOSE, OBJPROP_XSIZE, w);
-   ObjectSetInteger(0, BTN_CLOSE, OBJPROP_YSIZE, h);
-   ObjectSetString(0, BTN_CLOSE, OBJPROP_TEXT, StringFormat("CLOSE ALL (%d)", nPos + nOrd));
 
-   // catat zona tombol supaya label garis harga tidak menimpanya
-   g_btnTop  = y;
-   g_btnBot  = y + h;
-   g_btnLeft = w + 10;
+   long r = ShellExecuteW(0, "open", bat, "", dir, 1);   // 1 = SW_SHOWNORMAL: jendela proses kelihatan
+   if(r <= 32)
+     {
+      string why = (r == 2 || r == 3) ? "update.bat tidak ditemukan di " + dir + " - pasang EA dari folder repo tuai-mt5-ea"
+                                      : "kode " + IntegerToString(r);
+      Alert("UPDATE EA gagal dijalankan: " + why + ".");
+      return;
+     }
+   PrintFormat("UPDATE EA: %s dijalankan. Tunggu jendela update selesai.", bat);
   }
 
 // CLOSE ALL TIDAK PERNAH dihalangi rem harian: menutup posisi selalu boleh, yang dikunci hanya entry baru
@@ -1923,7 +1999,7 @@ int OnInit()
    EventSetTimer(1);   // cek order/posisi tiap 1 detik
    if(PanMode != PAN_OFF)
       ChartSetInteger(0, CHART_EVENT_MOUSE_MOVE, true);   // perlu untuk geser chart atas-bawah
-   PrintFormat("TPSL_Sound v2.50 aktif untuk %s.", _Symbol);
+   PrintFormat("TPSL_Sound v2.60 aktif untuk %s.", _Symbol);
    ApplyAutoSLTP();
    RecalcToday();
    LoadLock();
@@ -1983,6 +2059,13 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       ChartRedraw(0);
       CloseAllClicked();
       UpdatePL();
+     }
+
+   if(id == CHARTEVENT_OBJECT_CLICK && sparam == BTN_UPDATE)
+     {
+      ObjectSetInteger(0, BTN_UPDATE, OBJPROP_STATE, false);
+      ChartRedraw(0);
+      UpdateClicked();
      }
   }
 
