@@ -24,6 +24,9 @@ if errorlevel 1 (
   exit /b 1
 )
 
+rem PENTING: bagian di ATAS baris ini jangan diubah. git pull bisa menimpa update.bat yang
+rem sedang berjalan, dan cmd melanjutkan membaca dari posisi byte yang sama di file baru.
+
 rem Folder data MT5 = tiga tingkat di atas folder ini (...\MQL5\Experts\tuai-mt5-ea)
 pushd "%~dp0..\..\.."
 set "DATA=%CD%"
@@ -62,5 +65,9 @@ if %FAIL% gtr 0 (
   pause
   exit /b 1
 )
-echo Selesai. EA di chart otomatis memakai versi baru.
+rem Compile dari command line TIDAK membuat MT5 memuat ulang EA yang sedang jalan.
+rem Taruh file tanda di MQL5\Files; EA (v2.80+) melihatnya lalu memuat ulang dirinya lewat template chart.
+if not exist "%DATA%\MQL5\Files" mkdir "%DATA%\MQL5\Files"
+echo %date% %time%> "%DATA%\MQL5\Files\tuai-mt5-ea.reload"
+echo Selesai. EA di chart dimuat ulang otomatis dalam 1-2 detik.
 pause

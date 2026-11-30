@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| TPSL_Sound.mq5  v2.70  (TAN_CUSTOM_CHART)                         |
+//| TPSL_Sound.mq5  v2.80  (TAN_CUSTOM_CHART)                         |
 //| - Geser chart bebas atas-bawah (Shift + drag, bisa diatur)        |
 //| - Suara saat posisi kena TP / SL / Stop Out                       |
 //| - Suara saat TP/SL posisi digeser                                 |
@@ -13,6 +13,7 @@
 //| - Rugi floating = peringatan; kunci hanya dari rugi tutup (v2.50) |
 //| - Tombol UPDATE EA: git pull + compile langsung dari chart (v2.60)|
 //| - Tombol TRAIL ON/OFF untuk trailing stop dari chart (v2.70)      |
+//| - UPDATE EA memuat ulang EA otomatis setelah compile (v2.80)      |
 //| - Untung/rugi di garis SL & TP kalau tersentuh                    |
 //| - P/L hari ini + progres target harian                            |
 //| - Rem harian: kunci entry baru saat batas rugi / target tercapai  |
@@ -22,7 +23,7 @@
 //| Pasang di SATU chart saja, yaitu chart simbol yang ditradingkan.  |
 //+------------------------------------------------------------------+
 #property copyright   "Tan"
-#property version     "2.70"
+#property version     "2.80"
 #property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, info P/L & risk, rem harian, berita, Close All, Update EA."
 
 #include <Trade\Trade.mqh>
@@ -124,6 +125,8 @@ input string BE_Sound      = "news.wav";    // Suara saat breakeven terpasang ("
 #define BTN_CLOSE "TPSLPL_btn_close"
 #define BTN_UPDATE "TPSLPL_btn_update"
 #define BTN_TRAIL  "TPSLPL_btn_trail"
+#define RELOAD_MARK "tuai-mt5-ea.reload"     // dibuat update.bat di MQL5\Files setelah compile sukses
+#define RELOAD_TPL  "tuai-mt5-ea-reload"     // template sementara untuk memuat ulang EA
 
 CTrade trade;
 ulong  g_done[];       // tiket yang sudah diurus SL/TP otomatis (berhasil atau menyerah)
@@ -1851,6 +1854,29 @@ void UpdateClicked()
    PrintFormat("UPDATE EA: %s dijalankan. Tunggu jendela update selesai.", bat);
   }
 
+// Compile dari command line (update.bat) TIDAK membuat MT5 memuat ulang EA yang sedang jalan
+// (hanya compile dari MetaEditor yang memicu reload). Maka update.bat menaruh file tanda di
+// MQL5\Files, dan EA memuat ulang dirinya sendiri: simpan template chart ini lalu terapkan lagi ->
+// MT5 melepas EA dan memasangnya kembali dari .ex5 baru, dengan input yang sama.
+// Hasil true = reload sedang berjalan (EA ini sebentar lagi dilepas).
+bool CheckReload()
+  {
+   if(!FileIsExist(RELOAD_MARK))
+      return(false);
+   FileDelete(RELOAD_MARK);
+
+   if(ChartSaveTemplate(0, RELOAD_TPL) && ChartApplyTemplate(0, RELOAD_TPL + ".tpl"))
+     {
+      Print("UPDATE EA: versi baru sudah di-compile, EA dimuat ulang...");
+      return(true);
+     }
+   string msg = "UPDATE EA: versi baru sudah di-compile tapi EA gagal dimuat ulang otomatis (error " +
+                IntegerToString(GetLastError()) + "). Buka TPSL_Sound.mq5 di MetaEditor lalu tekan F7.";
+   Print(msg);
+   Alert(msg);
+   return(false);
+  }
+
 //====================================================================
 //  TOMBOL TRAIL ON/OFF
 //  Status disimpan di Global Variable terminal supaya bertahan saat EA
@@ -2049,7 +2075,7 @@ int OnInit()
    if(PanMode != PAN_OFF)
       ChartSetInteger(0, CHART_EVENT_MOUSE_MOVE, true);   // perlu untuk geser chart atas-bawah
    TrailInit();
-   PrintFormat("TPSL_Sound v2.70 aktif untuk %s. Trailing stop %s.", _Symbol, g_tsOn ? "ON" : "OFF");
+   PrintFormat("TPSL_Sound v2.80 aktif untuk %s. Trailing stop %s.", _Symbol, g_tsOn ? "ON" : "OFF");
    ApplyAutoSLTP();
    RecalcToday();
    LoadLock();
@@ -2076,6 +2102,8 @@ void OnTick()
 
 void OnTimer()
   {
+   if(CheckReload())
+      return;   // EA sedang dimuat ulang ke versi baru
    ApplyAutoSLTP();
    ManageBETS();
    if(g_todayDirty || TimeLocal() - g_todayCalcAt >= 5)

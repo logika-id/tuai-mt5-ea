@@ -34,7 +34,11 @@ Baris tombol di bawah kartu info, dari kiri ke kanan. Posisinya tetap, tidak ber
 
 Klik tombol **UPDATE EA** di chart (paling kiri di baris tombol bawah kartu info), lalu pilih **Yes**. Jendela `update.bat` terbuka dan menjalankan pull lalu compile. Bisa juga klik dua kali `update.bat` di folder repo.
 
-Kalau compile sukses, MT5 otomatis memuat ulang EA yang menempel di chart dengan versi baru, dan input yang sudah diatur tetap. Posisi dan order tidak disentuh. Kalau compile gagal, EA di chart tetap versi lama dan log error ditampilkan.
+Kalau compile sukses, EA di chart dimuat ulang ke versi baru dalam 1–2 detik. Input yang sudah diatur tetap, dan posisi serta order tidak disentuh. Kalau compile gagal, EA di chart tetap versi lama dan log error ditampilkan.
+
+Cara reload-nya: compile dari command line **tidak** membuat MT5 memuat ulang EA yang sedang jalan, karena hanya compile dari MetaEditor yang memicu reload. Jadi setelah compile sukses, `update.bat` menaruh file tanda `MQL5\Files\tuai-mt5-ea.reload`. EA (v2.80+) melihat file itu lalu memuat ulang dirinya sendiri: template chart disimpan ke `Profiles\Templates\tuai-mt5-ea-reload.tpl`, lalu diterapkan lagi. Kalau reload otomatis gagal, muncul alert. Dalam kasus itu, buka `TPSL_Sound.mq5` di MetaEditor lalu tekan **F7**.
+
+Bagian atas `update.bat`, sampai blok `git pull`, jangan diubah. `git pull` bisa menimpa `update.bat` yang sedang berjalan, dan cmd melanjutkan membaca dari posisi byte yang sama di file baru.
 
 Jangan edit file langsung di folder ini di PC trading: `git pull --ff-only` akan menolak kalau ada perubahan lokal. Perubahan masuk lewat repo.
 
@@ -46,3 +50,4 @@ Ada di header `TPSL_Sound.mq5`, mulai v2.40:
 - **v2.50**: rem harian. Rugi floating yang lewat batas hanya memunculkan peringatan. Kunci aktif kalau rugi yang sudah ditutup mencapai batas. CLOSE ALL tidak pernah dihalangi.
 - **v2.60**: tombol UPDATE EA di chart untuk pull dan compile tanpa keluar dari MT5. Butuh **Allow DLL imports**.
 - **v2.70**: tombol TRAIL ON/OFF untuk menyalakan atau mematikan trailing stop langsung dari chart.
+- **v2.80**: setelah UPDATE EA, EA memuat ulang dirinya sendiri ke versi baru. Sebelumnya compile lewat `update.bat` tidak me-reload EA di chart.
