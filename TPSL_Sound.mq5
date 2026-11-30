@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| TPSL_Sound.mq5  v2.91  (TAN_CUSTOM_CHART)                         |
+//| TPSL_Sound.mq5  v3.00  (TAN_CUSTOM_CHART)                         |
 //| - Geser chart bebas atas-bawah (Shift + drag, bisa diatur)        |
 //| - Suara saat posisi kena TP / SL / Stop Out                       |
 //| - Suara saat TP/SL posisi digeser                                 |
@@ -16,6 +16,7 @@
 //| - UPDATE EA memuat ulang EA otomatis setelah compile (v2.80)      |
 //| - Kartu info di kiri bawah, baris tombol di atasnya (v2.90)       |
 //| - Fix: teks kartu tertutup latar setelah reload (v2.91)           |
+//| - Tombol SET BE: SL ke titik impas, gabungan kalau >1 (v3.00)     |
 //| - Untung/rugi di garis SL & TP kalau tersentuh                    |
 //| - P/L hari ini + progres target harian                            |
 //| - Rem harian: kunci entry baru saat batas rugi / target tercapai  |
@@ -25,8 +26,8 @@
 //| Pasang di SATU chart saja, yaitu chart simbol yang ditradingkan.  |
 //+------------------------------------------------------------------+
 #property copyright   "Tan"
-#property version     "2.91"
-#property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, info P/L & risk, rem harian, berita, Close All, Update EA."
+#property version     "3.00"
+#property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, Set BE, info P/L & risk, rem harian, berita, Close All, Update EA."
 
 #include <Trade\Trade.mqh>
 
@@ -111,6 +112,7 @@ input group "Auto Breakeven + Trailing (hanya simbol chart ini)"
 input bool   BE_Enable     = true;          // Aktifkan auto breakeven
 input double BE_Trigger    = 1.5;           // Pindah SL ke entry saat harga sudah untung >= ini ($1.5)
 input double BE_Buffer     = 0.10;          // SL = entry + buffer, untuk menutup komisi ($0.10)
+input bool   ShowBEBtn     = true;          // Tombol SET BE: SL ke titik impas sekarang (gabungan kalau >1 posisi searah)
 input bool   TS_Enable     = true;          // Aktifkan trailing stop (status awal; bisa diubah lewat tombol TRAIL)
 input bool   ShowTrailBtn  = true;          // Tampilkan tombol TRAIL ON/OFF di chart
 input double TS_Start      = 3.0;           // Trailing mulai saat harga sudah untung >= ini ($3)
@@ -127,6 +129,7 @@ input string BE_Sound      = "news.wav";    // Suara saat breakeven terpasang ("
 #define BTN_CLOSE "TPSLPL_btn_close"
 #define BTN_UPDATE "TPSLPL_btn_update"
 #define BTN_TRAIL  "TPSLPL_btn_trail"
+#define BTN_BE     "TPSLPL_btn_be"
 #define RELOAD_MARK "tuai-mt5-ea.reload"     // dibuat update.bat di MQL5\Files setelah compile sukses
 #define RELOAD_TPL  "tuai-mt5-ea-reload"     // template sementara untuk memuat ulang EA
 
@@ -1763,20 +1766,23 @@ void DrawButton(const string name, const int x, const int y, const int w, const 
    ObjectSetString(0, name, OBJPROP_TEXT, text);
   }
 
-// baris tombol di ATAS kartu (kiri bawah): [UPDATE EA] [TRAIL ON/OFF] [CLOSE ALL]
-// posisi masing-masing TETAP: CLOSE ALL paling kanan, jadi muncul/hilangnya tidak menggeser tombol lain
+// baris tombol di ATAS kartu (kiri bawah): [UPDATE EA] [TRAIL ON/OFF] [SET BE] [CLOSE ALL]
+// posisi masing-masing TETAP: SET BE & CLOSE ALL (hanya muncul kalau ada posisi) di kanan,
+// jadi muncul/hilangnya tidak menggeser tombol lain
 // base = jarak tepi bawah chart ke sisi atas kartu
 void DrawButtons(const int base)
   {
    double sc    = ScreenDpi() / 96.0;
    int    h     = (int)MathRound(24 * sc);
    int    wC    = (int)MathRound(120 * sc);
+   int    wB    = (int)MathRound(80 * sc);
    int    wT    = (int)MathRound(95 * sc);
    int    wU    = (int)MathRound(90 * sc);
    int    gap   = (int)MathRound(6 * sc);
    int    xU    = PANEL_MARGIN;          // UPDATE EA: paling kiri, rata dengan kartu
    int    xT    = xU + wU + gap;         // TRAIL
-   int    xC    = xT + wT + gap;         // CLOSE ALL: paling kanan
+   int    xB    = xT + wT + gap;         // SET BE
+   int    xC    = xB + wB + gap;         // CLOSE ALL: paling kanan
    int    y     = base + gap + h;        // jarak tepi bawah chart ke sisi atas tombol
    int    right = 0;
 
@@ -1804,6 +1810,17 @@ void DrawButtons(const int base)
      }
    else
       ObjectDelete(0, BTN_TRAIL);
+
+   if(ShowBEBtn && SymbolPositions() > 0)
+     {
+      DrawButton(BTN_BE, xB, y, wB, h, "SET BE", C'30,90,160', clrWhite, C'20,60,110');
+      ObjectSetString(0, BTN_BE, OBJPROP_TOOLTIP,
+                      "Geser SL ke titik impas sekarang (gabungan kalau >1 posisi searah) + buffer " +
+                      DoubleToString(BE_Buffer, 2) + ". SL yang sudah lebih ketat tidak diubah.");
+      right = MathMax(right, xB + wB);
+     }
+   else
+      ObjectDelete(0, BTN_BE);
 
    if(ShowUpdateBtn)
      {
@@ -1924,6 +1941,186 @@ void TrailToggle()
       PrintFormat("Trailing stop ON (tombol TRAIL): SL ikut digeser saat untung >= %.2f.", TS_Start);
    else
       Print("Trailing stop OFF (tombol TRAIL): SL yang sudah digeser tetap di tempatnya.");
+  }
+
+//====================================================================
+//  TOMBOL SET BE
+//  Geser SL semua posisi simbol ini ke titik impas SEKARANG, tanpa menunggu
+//  untung >= BE_Trigger. Dihitung per arah (BUY / SELL): titik impas GABUNGAN
+//  = harga di mana total P/L posisi arah itu (termasuk swap & komisi masuk) = 0,
+//  lalu ditambah BE_Buffer. Untuk 1 posisi hasilnya = harga entry (+ biaya);
+//  untuk >1 posisi, rugi posisi yang minus ikut ditanggung posisi yang plus.
+//  Hanya mengetatkan: SL yang sudah lebih baik dari titik impas tidak diubah.
+//====================================================================
+int SymbolPositions()
+  {
+   int c = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t != 0 && PositionGetString(POSITION_SYMBOL) == _Symbol)
+         c++;
+     }
+   return(c);
+  }
+
+// komisi + fee deal masuk sebuah posisi (biasanya negatif)
+double EntryCommission(const long posId)
+  {
+   double c = 0;
+   if(!HistorySelectByPosition(posId))
+      return(0);
+   for(int k = HistoryDealsTotal() - 1; k >= 0; k--)
+     {
+      ulong d = HistoryDealGetTicket(k);
+      if(d == 0)
+         continue;
+      long e = HistoryDealGetInteger(d, DEAL_ENTRY);
+      if(e == DEAL_ENTRY_IN || e == DEAL_ENTRY_INOUT)
+         c += HistoryDealGetDouble(d, DEAL_COMMISSION) + HistoryDealGetDouble(d, DEAL_FEE);
+     }
+   return(c);
+  }
+
+// titik impas gabungan posisi satu arah di simbol ini.
+// false kalau tidak ada posisi arah itu (cnt = 0) atau gagal menghitung (cnt > 0)
+bool BasketBE(const bool buy, int &cnt, double &vol, double &be)
+  {
+   cnt = 0;
+   vol = 0;
+   be  = 0;
+   double sumVE = 0, costs = 0;
+   long   ids[];
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol)
+         continue;
+      if((PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) != buy)
+         continue;
+      double v = PositionGetDouble(POSITION_VOLUME);
+      sumVE += v * PositionGetDouble(POSITION_PRICE_OPEN);
+      vol   += v;
+      costs += PositionGetDouble(POSITION_SWAP);
+      int k = ArraySize(ids);
+      ArrayResize(ids, k + 1);
+      ids[k] = PositionGetInteger(POSITION_IDENTIFIER);
+      cnt++;
+     }
+   if(cnt == 0 || vol <= 0)
+      return(false);
+   for(int k = 0; k < ArraySize(ids); k++)
+      costs += EntryCommission(ids[k]);
+
+   // uang per 1.0 gerak harga untuk 1 lot (XAUUSD biasanya $100)
+   double p0 = SymbolInfoDouble(_Symbol, SYMBOL_BID), perUnit = 0;
+   if(p0 <= 0 || !OrderCalcProfit(ORDER_TYPE_BUY, _Symbol, 1.0, p0, p0 + 1.0, perUnit) || perUnit <= 0)
+      return(false);
+   double avg = sumVE / vol;                // harga entry rata-rata tertimbang lot
+   double adj = -costs / (vol * perUnit);   // biaya (negatif) -> titik impas bergeser menjauhi entry
+   be = buy ? avg + adj : avg - adj;
+   return(true);
+  }
+
+void SetBEClicked()
+  {
+   if(!TradeAllowed())
+     {
+      Alert("SET BE butuh tombol Algo Trading menyala + 'Allow Algo Trading' di properti EA.");
+      return;
+     }
+
+   int    digits  = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   double point   = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   double tick    = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double minDist = (SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) + 1) * point;
+   double bid     = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double ask     = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   if(tick <= 0)
+      tick = point;
+
+//--- hitung SL impas per arah (0 = BUY, 1 = SELL)
+   bool   can[2]   = {false, false};
+   double slNew[2] = {0, 0};
+   string lines = "", nope = "";
+   for(int d = 0; d < 2; d++)
+     {
+      bool   buy = (d == 0);
+      int    cnt = 0;
+      double vol = 0, be = 0;
+      if(!BasketBE(buy, cnt, vol, be))
+        {
+         if(cnt > 0)
+            nope += (buy ? "BUY" : "SELL") + string(": gagal menghitung titik impas.\n");
+         continue;
+        }
+      // dibulatkan ke arah aman (BUY ke atas, SELL ke bawah) supaya tetap >= impas
+      double sl = buy ? MathCeil((be + BE_Buffer) / tick) * tick : MathFloor((be - BE_Buffer) / tick) * tick;
+      sl = NormalizeDouble(sl, digits);
+      string head = StringFormat("%s %d posisi (%.2f lot): titik impas%s %s", buy ? "BUY" : "SELL", cnt, vol,
+                                 cnt > 1 ? " gabungan" : "", DoubleToString(be, digits));
+      bool valid = buy ? (sl <= bid - minDist) : (sl >= ask + minDist);
+      if(valid)
+        {
+         can[d]   = true;
+         slNew[d] = sl;
+         lines   += head + "\n    SL -> " + DoubleToString(sl, digits) + " (+buffer " + DoubleToString(BE_Buffer, 2) + ")\n";
+        }
+      else
+         nope += head + "\n    belum bisa: harga harus " + (buy ? "di atas " : "di bawah ") +
+                 DoubleToString(buy ? sl + minDist : sl - minDist, digits) + ", sekarang " +
+                 DoubleToString(buy ? bid : ask, digits) + "\n";
+     }
+
+   if(!can[0] && !can[1])
+     {
+      string msg = (nope == "") ? "Tidak ada posisi " + _Symbol + "." : "SL impas belum bisa dipasang:\n\n" + nope;
+      Print("SET BE: " + msg);
+      MessageBox(msg, "SET BE", MB_OK | MB_ICONINFORMATION);
+      return;
+     }
+
+   string q = "Geser SL ke titik impas:\n\n" + lines;
+   if(nope != "")
+      q += "\nTidak diubah:\n" + nope;
+   q += "\nSL yang sudah lebih ketat dari titik impas tidak diubah. Lanjut?";
+   if(MessageBox(q, "SET BE", MB_YESNO | MB_ICONQUESTION) != IDYES)
+     {
+      Print("SET BE dibatalkan.");
+      return;
+     }
+
+//--- pasang
+   int moved = 0, kept = 0, failed = 0;
+   g_selfModUntil = GetTickCount() + 5000;   // tanpa bunyi "TP/SL digeser" untuk tiap posisi
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol)
+         continue;
+      int d = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 0 : 1;
+      if(!can[d])
+         continue;
+      double cur = PositionGetDouble(POSITION_SL);
+      double tp  = PositionGetDouble(POSITION_TP);
+      if(cur != 0.0 && (d == 0 ? cur >= slNew[d] : cur <= slNew[d]))
+        {
+         kept++;   // SL sudah lebih ketat dari titik impas -> biarkan
+         continue;
+        }
+      if(trade.PositionModify(t, slNew[d], tp))
+         moved++;
+      else
+        {
+         failed++;
+         PrintFormat("SET BE gagal #%I64u: %u %s", t, trade.ResultRetcode(), trade.ResultRetcodeDescription());
+        }
+     }
+   PrintFormat("SET BE: %d SL digeser ke titik impas, %d sudah lebih ketat, %d gagal.", moved, kept, failed);
+   if(moved > 0 && BE_Sound != "")
+      PlaySound(BE_Sound);
+   if(failed > 0)
+      Alert(StringFormat("SET BE: %d posisi GAGAL digeser - cek tab Experts.", failed));
   }
 
 // CLOSE ALL TIDAK PERNAH dihalangi rem harian: menutup posisi selalu boleh, yang dikunci hanya entry baru
@@ -2098,7 +2295,7 @@ int OnInit()
    if(PanMode != PAN_OFF)
       ChartSetInteger(0, CHART_EVENT_MOUSE_MOVE, true);   // perlu untuk geser chart atas-bawah
    TrailInit();
-   PrintFormat("TPSL_Sound v2.91 aktif untuk %s. Trailing stop %s.", _Symbol, g_tsOn ? "ON" : "OFF");
+   PrintFormat("TPSL_Sound v3.00 aktif untuk %s. Trailing stop %s.", _Symbol, g_tsOn ? "ON" : "OFF");
    ApplyAutoSLTP();
    RecalcToday();
    LoadLock();
@@ -2176,6 +2373,14 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       ObjectSetInteger(0, BTN_TRAIL, OBJPROP_STATE, false);
       TrailToggle();
       UpdatePL();   // warna & teks tombol langsung berubah
+     }
+
+   if(id == CHARTEVENT_OBJECT_CLICK && sparam == BTN_BE)
+     {
+      ObjectSetInteger(0, BTN_BE, OBJPROP_STATE, false);
+      ChartRedraw(0);
+      SetBEClicked();
+      UpdatePL();
      }
   }
 

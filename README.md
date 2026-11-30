@@ -28,6 +28,7 @@ Kartu info ada di pojok kiri bawah chart, dan baris tombol ada tepat di atasnya.
 |---|---|
 | **UPDATE EA** | Menjalankan `update.bat` (pull lalu compile) setelah konfirmasi. Butuh **Allow DLL imports**. |
 | **TRAIL: ON / OFF** | Menyalakan atau mematikan trailing stop tanpa membuka properti EA. Hijau = ON. Saat dimatikan, SL yang sudah digeser tetap di tempatnya, hanya berhenti ikut harga. Auto breakeven tidak terpengaruh. Statusnya tetap saat EA di-update, ganti timeframe, atau MT5 restart. Status kembali ke input `TS_Enable` kalau input EA diubah atau EA dilepas lalu dipasang lagi. |
+| **SET BE** | Menggeser SL **sekarang** ke titik impas, tanpa menunggu untung ≥ `BE_Trigger`. Dihitung per arah (BUY / SELL). Untuk 1 posisi, SL ditaruh di harga entry ditambah swap dan komisi masuk, lalu ditambah `BE_Buffer`. Untuk lebih dari 1 posisi searah, SL ditaruh di **titik impas gabungan**: harga di mana total P/L semua posisi itu = 0, jadi rugi posisi yang minus ikut ditanggung posisi yang plus. Semua posisi arah itu diberi SL yang sama. Ada konfirmasi yang menampilkan harganya. SL yang sudah lebih ketat tidak diubah. Kalau harga belum melewati titik impas, tombol menampilkan harga yang harus dicapai dulu. Hanya muncul kalau ada posisi. |
 | **CLOSE ALL (n)** | Menutup semua posisi (dan pending kalau diatur) dengan konfirmasi. Hanya muncul kalau ada yang bisa ditutup. |
 
 ## Update
@@ -53,3 +54,4 @@ Ada di header `TPSL_Sound.mq5`, mulai v2.40:
 - **v2.80**: setelah UPDATE EA, EA memuat ulang dirinya sendiri ke versi baru. Sebelumnya compile lewat `update.bat` tidak me-reload EA di chart.
 - **v2.90**: kartu info pindah ke pojok kiri bawah, dan baris tombol pindah ke atas kartu.
 - **v2.91**: perbaikan teks kartu yang hilang tertutup latar setelah reload. Objek EA tidak lagi ikut tersimpan di template reload, dan objek sisa template dibuang saat EA mulai.
+- **v3.00**: tombol SET BE untuk SL impas instan, dengan titik impas gabungan kalau lebih dari 1 posisi searah.
