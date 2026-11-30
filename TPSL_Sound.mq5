@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| TPSL_Sound.mq5  v2.60  (TAN_CUSTOM_CHART)                         |
+//| TPSL_Sound.mq5  v2.70  (TAN_CUSTOM_CHART)                         |
 //| - Geser chart bebas atas-bawah (Shift + drag, bisa diatur)        |
 //| - Suara saat posisi kena TP / SL / Stop Out                       |
 //| - Suara saat TP/SL posisi digeser                                 |
@@ -12,6 +12,7 @@
 //| - Label garis tidak menimpa kartu & tidak saling tumpuk (v2.40)   |
 //| - Rugi floating = peringatan; kunci hanya dari rugi tutup (v2.50) |
 //| - Tombol UPDATE EA: git pull + compile langsung dari chart (v2.60)|
+//| - Tombol TRAIL ON/OFF untuk trailing stop dari chart (v2.70)      |
 //| - Untung/rugi di garis SL & TP kalau tersentuh                    |
 //| - P/L hari ini + progres target harian                            |
 //| - Rem harian: kunci entry baru saat batas rugi / target tercapai  |
@@ -21,7 +22,7 @@
 //| Pasang di SATU chart saja, yaitu chart simbol yang ditradingkan.  |
 //+------------------------------------------------------------------+
 #property copyright   "Tan"
-#property version     "2.60"
+#property version     "2.70"
 #property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, info P/L & risk, rem harian, berita, Close All, Update EA."
 
 #include <Trade\Trade.mqh>
@@ -107,7 +108,8 @@ input group "Auto Breakeven + Trailing (hanya simbol chart ini)"
 input bool   BE_Enable     = true;          // Aktifkan auto breakeven
 input double BE_Trigger    = 1.5;           // Pindah SL ke entry saat harga sudah untung >= ini ($1.5)
 input double BE_Buffer     = 0.10;          // SL = entry + buffer, untuk menutup komisi ($0.10)
-input bool   TS_Enable     = true;          // Aktifkan trailing stop
+input bool   TS_Enable     = true;          // Aktifkan trailing stop (status awal; bisa diubah lewat tombol TRAIL)
+input bool   ShowTrailBtn  = true;          // Tampilkan tombol TRAIL ON/OFF di chart
 input double TS_Start      = 3.0;           // Trailing mulai saat harga sudah untung >= ini ($3)
 input double TS_Distance   = 1.5;           // Jarak SL di belakang harga saat trailing ($1.5)
 input double TS_Step       = 0.20;          // SL baru dikirim hanya kalau maju minimal ini ($0.20)
@@ -121,6 +123,7 @@ input string BE_Sound      = "news.wav";    // Suara saat breakeven terpasang ("
 #define PFX_TP    "TPSLPL_tp_"
 #define BTN_CLOSE "TPSLPL_btn_close"
 #define BTN_UPDATE "TPSLPL_btn_update"
+#define BTN_TRAIL  "TPSLPL_btn_trail"
 
 CTrade trade;
 ulong  g_done[];       // tiket yang sudah diurus SL/TP otomatis (berhasil atau menyerah)
@@ -138,6 +141,7 @@ datetime g_dayStart    = 0;      // awal hari (jam server broker)
 
 uint     g_selfModUntil = 0;     // GetTickCount(): sampai kapan perubahan SL dianggap buatan EA (tanpa bunyi)
 uint     g_betsCooldown = 0;     // jeda setelah gagal geser SL
+bool     g_tsOn         = true;  // trailing stop aktif (awal dari TS_Enable, diubah lewat tombol TRAIL)
 
 bool     g_locked   = false;     // rem harian aktif
 int      g_lockCode = 0;         // 1 rugi, 2 target, 3 jumlah trade, 4 trade rugi
@@ -411,7 +415,7 @@ void ApplyAutoSLTP()
 //====================================================================
 void ManageBETS()
   {
-   if(!BE_Enable && !TS_Enable)
+   if(!BE_Enable && !g_tsOn)
       return;
    if(GetTickCount() < g_betsCooldown)
       return;
@@ -449,7 +453,7 @@ void ManageBETS()
          target = isBuy ? entry + BE_Buffer : entry - BE_Buffer;
          isBE   = true;
         }
-      if(TS_Enable && gain >= TS_Start)
+      if(g_tsOn && gain >= TS_Start)   // trailing OFF: SL yang sudah digeser tetap di tempatnya
         {
          double ts = isBuy ? cur - TS_Distance : cur + TS_Distance;
          if(target == 0 || (isBuy ? ts > target : ts < target))
@@ -1744,17 +1748,19 @@ void DrawButton(const string name, const int x, const int y, const int w, const 
    ObjectSetString(0, name, OBJPROP_TEXT, text);
   }
 
-// baris tombol di bawah kartu: [UPDATE EA] [CLOSE ALL]
-// posisi masing-masing TETAP (UPDATE EA tidak bergeser ke slot CLOSE ALL saat CLOSE ALL sembunyi) supaya tidak salah klik
+// baris tombol di bawah kartu: [UPDATE EA] [TRAIL ON/OFF] [CLOSE ALL]
+// posisi masing-masing TETAP (tidak bergeser saat CLOSE ALL sembunyi) supaya tidak salah klik
 void DrawButtons(const int y)
   {
    double sc   = ScreenDpi() / 96.0;
    int    h    = (int)MathRound(24 * sc);
    int    wC   = (int)MathRound(120 * sc);
+   int    wT   = (int)MathRound(95 * sc);
    int    wU   = (int)MathRound(90 * sc);
    int    gap  = (int)MathRound(6 * sc);
    int    xC   = 10 + wC;            // CLOSE ALL: 10 piksel dari tepi kanan chart
-   int    xU   = xC + gap + wU;      // UPDATE EA: di kiri slot CLOSE ALL
+   int    xT   = xC + gap + wT;      // TRAIL: di kiri slot CLOSE ALL
+   int    xU   = xT + gap + wU;      // UPDATE EA: paling kiri
    int    left = 0;
 
    int    nPos, nOrd;
@@ -1767,6 +1773,20 @@ void DrawButtons(const int y)
      }
    else
       ObjectDelete(0, BTN_CLOSE);   // tidak ada yang bisa ditutup -> tombol disembunyikan
+
+   if(ShowTrailBtn)
+     {
+      if(g_tsOn)
+         DrawButton(BTN_TRAIL, xT, y, wT, h, "TRAIL: ON", C'0,120,80', clrWhite, C'0,85,55');
+      else
+         DrawButton(BTN_TRAIL, xT, y, wT, h, "TRAIL: OFF", C'45,52,64', Card_KeyColor, Card_BorderColor);
+      ObjectSetString(0, BTN_TRAIL, OBJPROP_TOOLTIP,
+                      StringFormat("Trailing stop %s: mulai saat untung >= %.2f, SL %.2f di belakang harga. Klik untuk %s.",
+                                   g_tsOn ? "ON" : "OFF", TS_Start, TS_Distance, g_tsOn ? "mematikan" : "menyalakan"));
+      left = xT;
+     }
+   else
+      ObjectDelete(0, BTN_TRAIL);
 
    if(ShowUpdateBtn)
      {
@@ -1829,6 +1849,35 @@ void UpdateClicked()
       return;
      }
    PrintFormat("UPDATE EA: %s dijalankan. Tunggu jendela update selesai.", bat);
+  }
+
+//====================================================================
+//  TOMBOL TRAIL ON/OFF
+//  Status disimpan di Global Variable terminal supaya bertahan saat EA
+//  di-update, ganti timeframe, atau MT5 restart. Kembali ke input
+//  TS_Enable kalau input EA diubah atau EA dilepas lalu dipasang lagi.
+//====================================================================
+string TrailGV()
+  {
+   return("TPSL_TS_" + _Symbol + "_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)));
+  }
+
+void TrailInit()
+  {
+   g_tsOn = TS_Enable;
+   if(UninitializeReason() != REASON_PARAMETERS && GlobalVariableCheck(TrailGV()))
+      g_tsOn = (GlobalVariableGet(TrailGV()) != 0.0);
+   GlobalVariableSet(TrailGV(), g_tsOn ? 1.0 : 0.0);
+  }
+
+void TrailToggle()
+  {
+   g_tsOn = !g_tsOn;
+   GlobalVariableSet(TrailGV(), g_tsOn ? 1.0 : 0.0);
+   if(g_tsOn)
+      PrintFormat("Trailing stop ON (tombol TRAIL): SL ikut digeser saat untung >= %.2f.", TS_Start);
+   else
+      Print("Trailing stop OFF (tombol TRAIL): SL yang sudah digeser tetap di tempatnya.");
   }
 
 // CLOSE ALL TIDAK PERNAH dihalangi rem harian: menutup posisi selalu boleh, yang dikunci hanya entry baru
@@ -1999,7 +2048,8 @@ int OnInit()
    EventSetTimer(1);   // cek order/posisi tiap 1 detik
    if(PanMode != PAN_OFF)
       ChartSetInteger(0, CHART_EVENT_MOUSE_MOVE, true);   // perlu untuk geser chart atas-bawah
-   PrintFormat("TPSL_Sound v2.60 aktif untuk %s.", _Symbol);
+   TrailInit();
+   PrintFormat("TPSL_Sound v2.70 aktif untuk %s. Trailing stop %s.", _Symbol, g_tsOn ? "ON" : "OFF");
    ApplyAutoSLTP();
    RecalcToday();
    LoadLock();
@@ -2013,6 +2063,8 @@ void OnDeinit(const int reason)
   {
    EventKillTimer();
    ObjectsDeleteAll(0, PFX);
+   if(reason == REASON_REMOVE)
+      GlobalVariableDel(TrailGV());   // EA dilepas -> dipasang lagi nanti mulai dari input TS_Enable
    ChartRedraw(0);
   }
 
@@ -2066,6 +2118,13 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       ObjectSetInteger(0, BTN_UPDATE, OBJPROP_STATE, false);
       ChartRedraw(0);
       UpdateClicked();
+     }
+
+   if(id == CHARTEVENT_OBJECT_CLICK && sparam == BTN_TRAIL)
+     {
+      ObjectSetInteger(0, BTN_TRAIL, OBJPROP_STATE, false);
+      TrailToggle();
+      UpdatePL();   // warna & teks tombol langsung berubah
      }
   }
 

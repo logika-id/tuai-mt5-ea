@@ -4,7 +4,7 @@ Expert Advisor MetaTrader 5 milik Tan.
 
 | File | Isi |
 |---|---|
-| `TPSL_Sound.mq5` | **TAN_CUSTOM_CHART**: suara TP/SL, SL/TP otomatis, breakeven + trailing, info P/L & risk di garis, kartu info, rem harian, berita, sesi, tombol CLOSE ALL dan UPDATE EA. Pasang di **satu** chart, yaitu simbol yang ditradingkan. |
+| `TPSL_Sound.mq5` | **TAN_CUSTOM_CHART**: suara TP/SL, SL/TP otomatis, breakeven + trailing, info P/L & risk di garis, kartu info, rem harian, berita, sesi, tombol CLOSE ALL, TRAIL ON/OFF, dan UPDATE EA. Pasang di **satu** chart, yaitu simbol yang ditradingkan. |
 | `update.bat` | `git pull` lalu compile semua `.mq5` di folder ini. Dijalankan oleh tombol UPDATE EA, atau klik dua kali manual. |
 
 ## Pasang sekali per PC/VM
@@ -20,9 +20,19 @@ Expert Advisor MetaTrader 5 milik Tan.
 
 Kalau sebelumnya EA dipasang dari `MQL5\Experts\TPSL_Sound.ex5` (di luar folder repo), lepas EA lama itu dari chart dan hapus filenya, supaya tidak tertukar. Simpan dulu input lama (**Save** di tab Inputs → file `.set`), lalu **Load** di EA yang baru.
 
+## Tombol di chart
+
+Baris tombol di bawah kartu info, dari kiri ke kanan. Posisinya tetap, tidak bergeser walaupun CLOSE ALL sedang sembunyi.
+
+| Tombol | Fungsi |
+|---|---|
+| **UPDATE EA** | Menjalankan `update.bat` (pull lalu compile) setelah konfirmasi. Butuh **Allow DLL imports**. |
+| **TRAIL: ON / OFF** | Menyalakan atau mematikan trailing stop tanpa membuka properti EA. Hijau = ON. Saat dimatikan, SL yang sudah digeser tetap di tempatnya, hanya berhenti ikut harga. Auto breakeven tidak terpengaruh. Statusnya tetap saat EA di-update, ganti timeframe, atau MT5 restart. Status kembali ke input `TS_Enable` kalau input EA diubah atau EA dilepas lalu dipasang lagi. |
+| **CLOSE ALL (n)** | Menutup semua posisi (dan pending kalau diatur) dengan konfirmasi. Hanya muncul kalau ada yang bisa ditutup. |
+
 ## Update
 
-Klik tombol **UPDATE EA** di chart (di kiri CLOSE ALL, di bawah kartu info), lalu pilih **Yes**. Jendela `update.bat` terbuka dan menjalankan pull lalu compile. Bisa juga klik dua kali `update.bat` di folder repo.
+Klik tombol **UPDATE EA** di chart (paling kiri di baris tombol bawah kartu info), lalu pilih **Yes**. Jendela `update.bat` terbuka dan menjalankan pull lalu compile. Bisa juga klik dua kali `update.bat` di folder repo.
 
 Kalau compile sukses, MT5 otomatis memuat ulang EA yang menempel di chart dengan versi baru, dan input yang sudah diatur tetap. Posisi dan order tidak disentuh. Kalau compile gagal, EA di chart tetap versi lama dan log error ditampilkan.
 
@@ -35,3 +45,4 @@ Ada di header `TPSL_Sound.mq5`, mulai v2.40:
 - **v2.40**: label garis harga tidak menimpa kartu info atau tombol CLOSE ALL, dan tidak saling tumpuk.
 - **v2.50**: rem harian. Rugi floating yang lewat batas hanya memunculkan peringatan. Kunci aktif kalau rugi yang sudah ditutup mencapai batas. CLOSE ALL tidak pernah dihalangi.
 - **v2.60**: tombol UPDATE EA di chart untuk pull dan compile tanpa keluar dari MT5. Butuh **Allow DLL imports**.
+- **v2.70**: tombol TRAIL ON/OFF untuk menyalakan atau mematikan trailing stop langsung dari chart.
