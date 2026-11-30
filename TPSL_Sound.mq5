@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| TPSL_Sound.mq5  v2.80  (TAN_CUSTOM_CHART)                         |
+//| TPSL_Sound.mq5  v2.90  (TAN_CUSTOM_CHART)                         |
 //| - Geser chart bebas atas-bawah (Shift + drag, bisa diatur)        |
 //| - Suara saat posisi kena TP / SL / Stop Out                       |
 //| - Suara saat TP/SL posisi digeser                                 |
@@ -14,6 +14,7 @@
 //| - Tombol UPDATE EA: git pull + compile langsung dari chart (v2.60)|
 //| - Tombol TRAIL ON/OFF untuk trailing stop dari chart (v2.70)      |
 //| - UPDATE EA memuat ulang EA otomatis setelah compile (v2.80)      |
+//| - Kartu info di kiri bawah, baris tombol di atasnya (v2.90)       |
 //| - Untung/rugi di garis SL & TP kalau tersentuh                    |
 //| - P/L hari ini + progres target harian                            |
 //| - Rem harian: kunci entry baru saat batas rugi / target tercapai  |
@@ -23,7 +24,7 @@
 //| Pasang di SATU chart saja, yaitu chart simbol yang ditradingkan.  |
 //+------------------------------------------------------------------+
 #property copyright   "Tan"
-#property version     "2.80"
+#property version     "2.90"
 #property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, info P/L & risk, rem harian, berita, Close All, Update EA."
 
 #include <Trade\Trade.mqh>
@@ -59,7 +60,7 @@ input double AutoSL_Distance    = 3.0;      // Jarak SL dari harga entry (harga,
 input double AutoTP_Distance    = 2.0;      // Jarak TP dari harga entry (harga, 2.0 = $2; 0 = tidak)
 
 input group "Info P/L di chart (hanya simbol chart ini)"
-input bool   ShowPL      = true;            // Tampilkan ringkasan P/L di pojok kanan atas
+input bool   ShowPL      = true;            // Tampilkan ringkasan akun di kartu info (pojok kiri bawah)
 input bool   ShowPLLine  = true;            // Tulis P/L, risk & R:R di samping garis posisi / pending
 input bool   ShowSLTPLine = true;           // Tulis untung/rugi di garis SL & TP kalau tersentuh
 input bool   ShowLinePrice = true;          // Tulis harga di label garis entry / pending / SL / TP
@@ -71,7 +72,7 @@ input bool   TodayAllSymbols = true;        // true = semua simbol di akun, fals
 input double DailyTargetPct  = 3.0;         // Target harian (% balance awal hari; 0 = tanpa target)
 input double IDR_Rate        = 14000;       // Kurs rupiah untuk P/L hari ini (0 = tidak ditampilkan)
 
-input group "Kartu info (pojok kanan atas)"
+input group "Kartu info (pojok kiri bawah)"
 input color  Card_BgColor     = C'20,24,32';    // Warna latar kartu
 input color  Card_BorderColor = C'58,66,80';    // Warna garis tepi & pemisah
 input color  Card_HeaderColor = C'110,124,145'; // Warna judul seksi (AKUN, HARI INI, PASAR)
@@ -1024,7 +1025,7 @@ void PanelLine(const string key, const int row, const string text, const color c
   }
 
 //====================================================================
-//  KARTU INFO (pojok kanan atas)
+//  KARTU INFO (pojok kiri bawah, baris tombol di atasnya)
 //====================================================================
 #define PFX_CARD "TPSLPL_card_"
 
@@ -1036,9 +1037,10 @@ int      g_cardDrawn    = 0;  // jumlah baris yang objeknya sudah dibuat
 int      g_cardW        = 0;  // lebar kartu (piksel)
 datetime g_cardShrinkAt = 0;  // kartu baru boleh menyempit lagi setelah jam ini (supaya tidak goyang)
 
-// zona yang tidak boleh ditimpa label garis (piksel; left = jarak tepi kanan chart ke sisi kiri zona)
-int      g_cardTop = 0, g_cardBot = 0, g_cardLeft = 0;   // kartu info
-int      g_btnTop  = 0, g_btnBot  = 0, g_btnLeft  = 0;   // tombol CLOSE ALL
+// zona yang tidak boleh ditimpa label garis (piksel dari atas chart; right = jarak tepi kiri chart ke sisi kanan zona)
+int      g_cardTop = 0, g_cardBot = 0, g_cardRight = 0;   // kartu info (kiri bawah)
+int      g_btnTop  = 0, g_btnBot  = 0, g_btnRight  = 0;   // baris tombol di atas kartu
+#define  PANEL_MARGIN 10                                  // jarak kartu & tombol ke tepi kiri / bawah chart
 
 int ScreenDpi()
   {
@@ -1145,20 +1147,21 @@ void CardBanner(const string text, const color clr)
    CardAdd(2, text, "", clr);
   }
 
-// kotak (latar kartu / garis pemisah); pojok kanan: x = jarak tepi kanan chart ke sisi kiri kotak
+// kotak (latar kartu / garis pemisah) di pojok kiri bawah:
+// x = jarak tepi kiri chart ke sisi kiri kotak, y = jarak tepi BAWAH chart ke sisi ATAS kotak
 void CardRect(const string name, const int x, const int y, const int w, const int h,
               const color bg, const color border)
   {
    if(ObjectFind(0, name) < 0)
      {
       ObjectCreate(0, name, OBJ_RECTANGLE_LABEL, 0, 0, 0);
-      ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
       ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
       ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
       ObjectSetInteger(0, name, OBJPROP_BACK, false);
       ObjectSetInteger(0, name, OBJPROP_BORDER_TYPE, BORDER_FLAT);
       ObjectSetInteger(0, name, OBJPROP_WIDTH, 1);
      }
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_LOWER);
    ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
    ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
    ObjectSetInteger(0, name, OBJPROP_XSIZE, w);
@@ -1178,7 +1181,8 @@ void CardDeleteFrom(const int from)
      }
   }
 
-// gambar kartu dari baris yang sudah dikumpulkan; hasil = y sisi bawah kartu
+// gambar kartu di pojok kiri bawah dari baris yang sudah dikumpulkan;
+// hasil = jarak tepi bawah chart ke sisi atas kartu (baris tombol ditaruh di atasnya)
 int CardDraw()
   {
    int    n   = ArraySize(g_cKind);
@@ -1186,9 +1190,9 @@ int CardDraw()
    double sc  = ScreenDpi() / 96.0;
    int    pad = (int)MathRound(10 * sc);   // jarak teks ke tepi kartu
    int    gap = (int)MathRound(18 * sc);   // jarak minimal kolom nama ke kolom nilai
-   int    mar = 10;                        // jarak kartu ke tepi kanan chart
-   int    top = lh + 2;                    // di bawah nama EA di pojok kanan atas
+   int    mar = PANEL_MARGIN;              // jarak kartu ke tepi kiri & bawah chart
    int    sep = MathMax(lh / 3, 3);        // ruang di atas & bawah garis pemisah
+   int    chH = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
    string bg  = PFX_CARD + "bg";
 
    if(n == 0)
@@ -1198,7 +1202,7 @@ int CardDraw()
       ObjectDelete(0, bg);
       g_cardTop = 0;
       g_cardBot = 0;
-      return(top);
+      return(mar);
      }
 
    // lebar: kolom nama + kolom nilai, atau spanduk/judul yang paling panjang
@@ -1234,15 +1238,16 @@ int CardDraw()
    // latar dibuat lebih dulu supaya teks tergambar di atasnya
    if(ObjectFind(0, bg) < 0)
       CardDeleteFrom(0);
-   int x0 = mar + w;
-   CardRect(bg, x0, top, w, h, Card_BgColor, Card_BorderColor);
+   int top = mar + h;                      // jarak tepi bawah chart ke sisi atas kartu
+   CardRect(bg, mar, top, w, h, Card_BgColor, Card_BorderColor);
 
-   // catat zona kartu supaya label garis harga tidak menimpanya
-   g_cardTop  = top;
-   g_cardBot  = top + h;
-   g_cardLeft = x0;
+   // catat zona kartu (piksel dari atas chart) supaya label garis harga tidak menimpanya
+   g_cardTop   = chH - top;
+   g_cardBot   = chH - mar;
+   g_cardRight = mar + w;
 
-   int y = top + pad;
+   // y = jarak sisi atas kartu ke sisi atas baris; posisi objek = top - y dari tepi bawah chart
+   int y = pad;
    for(int i = 0; i < n; i++)
      {
       string kn = PFX_CARD + "k" + IntegerToString(i);
@@ -1251,7 +1256,7 @@ int CardDraw()
       if(g_cKind[i] == 1 && i > 0)
         {
          y += sep;
-         CardRect(dn, x0 - pad, y - sep / 2, w - 2 * pad, 1, Card_BorderColor, Card_BorderColor);
+         CardRect(dn, mar + pad, top - (y - sep / 2), w - 2 * pad, 1, Card_BorderColor, Card_BorderColor);
          y += sep;
         }
       else
@@ -1259,26 +1264,26 @@ int CardDraw()
 
       if(g_cKind[i] == 0)
         {
-         SetLabel(kn, CORNER_RIGHT_UPPER, ANCHOR_LEFT_UPPER, x0 - pad, y, g_cKey[i], Card_KeyColor);
-         SetLabel(vn, CORNER_RIGHT_UPPER, ANCHOR_RIGHT_UPPER, mar + pad, y, g_cVal[i], g_cClr[i]);
+         SetLabel(kn, CORNER_LEFT_LOWER, ANCHOR_LEFT_UPPER, mar + pad, top - y, g_cKey[i], Card_KeyColor);
+         SetLabel(vn, CORNER_LEFT_LOWER, ANCHOR_RIGHT_UPPER, mar + w - pad, top - y, g_cVal[i], g_cClr[i]);
         }
       else
         {
-         SetLabel(kn, CORNER_RIGHT_UPPER, ANCHOR_LEFT_UPPER, x0 - pad, y, g_cKey[i], g_cClr[i]);
+         SetLabel(kn, CORNER_LEFT_LOWER, ANCHOR_LEFT_UPPER, mar + pad, top - y, g_cKey[i], g_cClr[i]);
          ObjectDelete(0, vn);
         }
       y += lh;
      }
    CardDeleteFrom(n);
    g_cardDrawn = n;
-   return(top + h);
+   return(top);
   }
 
 //====================================================================
 //  LABEL GARIS HARGA (posisi / pending / SL / TP)
 //  Dikumpulkan dulu selama UpdatePL, lalu ditata SETELAH kartu digambar:
 //  - label yang berdekatan didorong supaya tidak saling menumpuk
-//  - label yang sejajar kartu info / tombol CLOSE ALL digeser ke kiri kartu
+//  - label yang menabrak kartu info / baris tombol (chart sempit) digeser ke kanan kartu
 //====================================================================
 string g_llName[];
 double g_llPrice[];
@@ -1333,7 +1338,7 @@ void LineLabelsDraw(const int chartH)
 
    datetime tm  = iTime(_Symbol, _Period, 0);
    int      lh  = LineLabelH();
-   int      gap = (int)MathRound(8 * ScreenDpi() / 96.0);   // jarak label ke sisi kiri kartu
+   int      gap = (int)MathRound(8 * ScreenDpi() / 96.0);   // jarak label ke sisi kanan kartu / tombol
    int      idx[];
    int      yb[];                                          // sisi bawah label (piksel dari atas)
    ArrayResize(idx, n);
@@ -1382,17 +1387,22 @@ void LineLabelsDraw(const int chartH)
             yb[i] = yb[i + 1] - lh;
      }
 
-   // 4. sejajar kartu info / tombol CLOSE ALL -> pindah ke sebelah kiri kartu, tetap di garisnya
+   // 4. label rata kanan chart. Kalau sejajar kartu / baris tombol (kiri bawah) DAN sampai menabraknya
+   //    (chart sempit), label pindah ke sebelah kanan kartu, tetap di garisnya
+   int chartW = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS, 0);
    for(int i = 0; i < m; i++)
      {
-      int top = yb[i] - lh, bot = yb[i];
-      int x   = 6;
+      int top     = yb[i] - lh, bot = yb[i];
+      int k       = idx[i];
+      int minLeft = 0;   // sisi kiri label paling kiri yang masih aman (dari tepi kiri chart)
       if(HitsZone(top, bot, g_cardTop, g_cardBot))
-         x = MathMax(x, g_cardLeft + gap);
+         minLeft = MathMax(minLeft, g_cardRight + gap);
       if(HitsZone(top, bot, g_btnTop, g_btnBot))
-         x = MathMax(x, g_btnLeft + gap);
-      int k = idx[i];
-      SetLabel(g_llName[k], CORNER_RIGHT_UPPER, ANCHOR_RIGHT_LOWER, x, yb[i], g_llText[k], g_llClr[k]);
+         minLeft = MathMax(minLeft, g_btnRight + gap);
+      if(minLeft > 0 && chartW - 6 - TextW(g_llText[k]) < minLeft)
+         SetLabel(g_llName[k], CORNER_LEFT_UPPER, ANCHOR_LEFT_LOWER, minLeft, yb[i], g_llText[k], g_llClr[k]);
+      else
+         SetLabel(g_llName[k], CORNER_RIGHT_UPPER, ANCHOR_RIGHT_LOWER, 6, yb[i], g_llText[k], g_llClr[k]);
      }
   }
 
@@ -1581,7 +1591,7 @@ void UpdatePL()
    CleanupLabels(PFX_SL, slTickets);
    CleanupLabels(PFX_TP, tpTickets);
 
-//--- kartu info kanan atas
+//--- kartu info kiri bawah
    CardReset();
 
    // rem harian aktif: spanduk merah paling atas
@@ -1689,8 +1699,8 @@ void UpdatePL()
         }
      }
 
-   int bottom = CardDraw();
-   DrawButtons(bottom + 6);
+   int cardTop = CardDraw();   // jarak tepi bawah chart ke sisi atas kartu
+   DrawButtons(cardTop);
    LineLabelsDraw(chartH);   // terakhir: zona kartu & tombol sudah diketahui
    ChartRedraw(0);
   }
@@ -1726,20 +1736,21 @@ void CountScope(int &nPos, int &nOrd, double &pl)
         }
   }
 
-// satu tombol di pojok kanan atas; x = jarak tepi kanan chart ke sisi kiri tombol
+// satu tombol di pojok kiri bawah; x = jarak tepi kiri chart ke sisi kiri tombol,
+// y = jarak tepi BAWAH chart ke sisi ATAS tombol
 void DrawButton(const string name, const int x, const int y, const int w, const int h, const string text,
                 const color bg, const color fg, const color border)
   {
    if(ObjectFind(0, name) < 0)
      {
       ObjectCreate(0, name, OBJ_BUTTON, 0, 0, 0);
-      ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
       ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
       ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
       ObjectSetString(0, name, OBJPROP_FONT, "Arial Bold");
       ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 9);
       ObjectSetInteger(0, name, OBJPROP_STATE, false);
      }
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_LOWER);
    ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
    ObjectSetInteger(0, name, OBJPROP_COLOR, fg);
    ObjectSetInteger(0, name, OBJPROP_BORDER_COLOR, border);
@@ -1751,20 +1762,22 @@ void DrawButton(const string name, const int x, const int y, const int w, const 
    ObjectSetString(0, name, OBJPROP_TEXT, text);
   }
 
-// baris tombol di bawah kartu: [UPDATE EA] [TRAIL ON/OFF] [CLOSE ALL]
-// posisi masing-masing TETAP (tidak bergeser saat CLOSE ALL sembunyi) supaya tidak salah klik
-void DrawButtons(const int y)
+// baris tombol di ATAS kartu (kiri bawah): [UPDATE EA] [TRAIL ON/OFF] [CLOSE ALL]
+// posisi masing-masing TETAP: CLOSE ALL paling kanan, jadi muncul/hilangnya tidak menggeser tombol lain
+// base = jarak tepi bawah chart ke sisi atas kartu
+void DrawButtons(const int base)
   {
-   double sc   = ScreenDpi() / 96.0;
-   int    h    = (int)MathRound(24 * sc);
-   int    wC   = (int)MathRound(120 * sc);
-   int    wT   = (int)MathRound(95 * sc);
-   int    wU   = (int)MathRound(90 * sc);
-   int    gap  = (int)MathRound(6 * sc);
-   int    xC   = 10 + wC;            // CLOSE ALL: 10 piksel dari tepi kanan chart
-   int    xT   = xC + gap + wT;      // TRAIL: di kiri slot CLOSE ALL
-   int    xU   = xT + gap + wU;      // UPDATE EA: paling kiri
-   int    left = 0;
+   double sc    = ScreenDpi() / 96.0;
+   int    h     = (int)MathRound(24 * sc);
+   int    wC    = (int)MathRound(120 * sc);
+   int    wT    = (int)MathRound(95 * sc);
+   int    wU    = (int)MathRound(90 * sc);
+   int    gap   = (int)MathRound(6 * sc);
+   int    xU    = PANEL_MARGIN;          // UPDATE EA: paling kiri, rata dengan kartu
+   int    xT    = xU + wU + gap;         // TRAIL
+   int    xC    = xT + wT + gap;         // CLOSE ALL: paling kanan
+   int    y     = base + gap + h;        // jarak tepi bawah chart ke sisi atas tombol
+   int    right = 0;
 
    int    nPos, nOrd;
    double pl;
@@ -1772,7 +1785,7 @@ void DrawButtons(const int y)
    if(ShowCloseAll && (nPos > 0 || nOrd > 0))
      {
       DrawButton(BTN_CLOSE, xC, y, wC, h, StringFormat("CLOSE ALL (%d)", nPos + nOrd), clrFireBrick, clrWhite, clrMaroon);
-      left = xC;
+      right = MathMax(right, xC + wC);
      }
    else
       ObjectDelete(0, BTN_CLOSE);   // tidak ada yang bisa ditutup -> tombol disembunyikan
@@ -1786,7 +1799,7 @@ void DrawButtons(const int y)
       ObjectSetString(0, BTN_TRAIL, OBJPROP_TOOLTIP,
                       StringFormat("Trailing stop %s: mulai saat untung >= %.2f, SL %.2f di belakang harga. Klik untuk %s.",
                                    g_tsOn ? "ON" : "OFF", TS_Start, TS_Distance, g_tsOn ? "mematikan" : "menyalakan"));
-      left = xT;
+      right = MathMax(right, xT + wT);
      }
    else
       ObjectDelete(0, BTN_TRAIL);
@@ -1794,15 +1807,16 @@ void DrawButtons(const int y)
    if(ShowUpdateBtn)
      {
       DrawButton(BTN_UPDATE, xU, y, wU, h, "UPDATE EA", C'45,52,64', Card_TextColor, Card_BorderColor);
-      left = xU;
+      right = MathMax(right, xU + wU);
      }
    else
       ObjectDelete(0, BTN_UPDATE);
 
-   // catat zona tombol supaya label garis harga tidak menimpanya
-   g_btnTop  = (left > 0) ? y : 0;
-   g_btnBot  = (left > 0) ? y + h : 0;
-   g_btnLeft = left;
+   // catat zona tombol (piksel dari atas chart) supaya label garis harga tidak menimpanya
+   int chH    = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
+   g_btnTop   = (right > 0) ? chH - y : 0;
+   g_btnBot   = (right > 0) ? chH - y + h : 0;
+   g_btnRight = right;
   }
 
 //====================================================================
@@ -2075,7 +2089,7 @@ int OnInit()
    if(PanMode != PAN_OFF)
       ChartSetInteger(0, CHART_EVENT_MOUSE_MOVE, true);   // perlu untuk geser chart atas-bawah
    TrailInit();
-   PrintFormat("TPSL_Sound v2.80 aktif untuk %s. Trailing stop %s.", _Symbol, g_tsOn ? "ON" : "OFF");
+   PrintFormat("TPSL_Sound v2.90 aktif untuk %s. Trailing stop %s.", _Symbol, g_tsOn ? "ON" : "OFF");
    ApplyAutoSLTP();
    RecalcToday();
    LoadLock();
