@@ -4,7 +4,7 @@ Expert Advisor MetaTrader 5 milik Tan.
 
 | File | Isi |
 |---|---|
-| `TPSL_Sound.mq5` | **TAN_CUSTOM_CHART**: suara TP/SL, SL/TP otomatis, breakeven + trailing, info P/L & risk di garis, kartu info, rem harian, berita, sesi, tombol CLOSE ALL, TRAIL ON/OFF, dan UPDATE EA. Pasang di **satu** chart, yaitu simbol yang ditradingkan. |
+| `TPSL_Sound.mq5` | **TAN_CUSTOM_CHART**: suara TP/SL, SL/TP otomatis, breakeven + trailing, info P/L & risk di garis, kartu info, panel history trade hari ini, rem harian, berita, sesi, tombol CLOSE ALL, SET BE, PARTIAL, TRAIL ON/OFF, HISTORY ON/OFF, dan UPDATE EA. Pasang di **satu** chart, yaitu simbol yang ditradingkan. |
 | `update.bat` | `git pull` lalu compile semua `.mq5` di folder ini. Dijalankan oleh tombol UPDATE EA, atau klik dua kali manual. |
 
 ## Pasang sekali per PC/VM
@@ -26,15 +26,16 @@ Kartu info ada di pojok kiri bawah chart, dan di atasnya ada dua baris tombol:
 
 ```
 [ PARTIAL ][ 50% ] [ SET BE ] [ CLOSE ALL (n) ]   <- aksi posisi, hanya muncul kalau ada posisi
-[ UPDATE EA ] [ TRAIL: ON ]                        <- selalu ada, tepat di atas kartu
+[ UPDATE EA ] [ TRAIL: ON ] [ HISTORY: OFF ]      <- selalu ada, tepat di atas kartu
 ```
 
-Posisi setiap tombol tetap, jadi muncul atau hilangnya tombol posisi tidak menggeser tombol lain.
+Posisi setiap tombol tetap, jadi muncul atau hilangnya tombol posisi tidak menggeser tombol lain. Panel history (kalau ON) adalah panel terpisah di sebelah kanan kartu info, dengan sisi bawah sejajar kartu.
 
 | Tombol | Fungsi |
 |---|---|
 | **UPDATE EA** | Menjalankan `update.bat` (pull lalu compile) setelah konfirmasi. Butuh **Allow DLL imports**. |
 | **TRAIL: ON / OFF** | Menyalakan atau mematikan trailing stop tanpa membuka properti EA. Hijau = ON. Saat dimatikan, SL yang sudah digeser tetap di tempatnya, hanya berhenti ikut harga. Auto breakeven tidak terpengaruh. Statusnya tetap saat EA di-update, ganti timeframe, atau MT5 restart. Status kembali ke input `TS_Enable` kalau input EA diubah atau EA dilepas lalu dipasang lagi. |
+| **HISTORY: ON / OFF** | Menampilkan atau menyembunyikan panel history di sebelah kanan kartu info. Isinya trade yang sudah ditutup **hari ini** (hari server broker), terbaru di atas, maksimal `History_Rows` baris (default 10). Per baris: jam tutup (jam PC), simbol (kalau `TodayAllSymbols` ON), arah posisi, lot, harga entry → exit, P/L bersih (termasuk swap dan komisi), dan penyebab tutup: `TP`, `SL`, `SO` (stop out), `manual`, atau `EA` (termasuk CLOSE ALL dan PARTIAL dari EA ini). Partial close tampil sebagai baris sendiri. Di bawahnya ada total P/L, jumlah menang/kalah, dan winrate. Data diperbarui saat ada trade tutup baru, paling lambat 10 detik. Hijau = ON. Statusnya tersimpan seperti TRAIL; awalnya dari input `History_Default` (default OFF). |
 | **PARTIAL** + kotak isian | Menutup sebagian posisi. Isi kotaknya dengan `50%` untuk menutup 50% dari **setiap** posisi, atau `0.05` untuk menutup **total** 0,05 lot mulai dari posisi yang paling untung. Koma juga boleh. Ketik lalu tekan Enter; isian yang tidak valid kembali ke nilai sebelumnya. Volume dibulatkan ke bawah ke step lot, dan posisi yang terlalu kecil untuk dibagi dilewati. Ada konfirmasi berisi rincian per posisi dan perkiraan P/L yang dikunci. Kalau `Partial_ThenBE` ON (default), sisa posisi langsung di-SET BE. Nilai isian tetap tersimpan seperti TRAIL. Nilai awal diatur lewat input `Partial_Default`. |
 | **SET BE** | Menggeser SL **sekarang** ke titik impas, tanpa menunggu untung ≥ `BE_Trigger`. Dihitung per arah (BUY / SELL). Untuk 1 posisi, SL ditaruh di harga entry ditambah swap dan komisi masuk, lalu ditambah `BE_Buffer`. Untuk lebih dari 1 posisi searah, SL ditaruh di **titik impas gabungan**: harga di mana total P/L semua posisi itu = 0, jadi rugi posisi yang minus ikut ditanggung posisi yang plus. Semua posisi arah itu diberi SL yang sama. Ada konfirmasi yang menampilkan harganya. SL yang sudah lebih ketat tidak diubah. Kalau harga belum melewati titik impas, tombol menampilkan harga yang harus dicapai dulu. Hanya muncul kalau ada posisi. |
 | **CLOSE ALL (n)** | Menutup semua posisi (dan pending kalau diatur) dengan konfirmasi. Hanya muncul kalau ada yang bisa ditutup. |
@@ -64,3 +65,4 @@ Ada di header `TPSL_Sound.mq5`, mulai v2.40:
 - **v2.91**: perbaikan teks kartu yang hilang tertutup latar setelah reload. Objek EA tidak lagi ikut tersimpan di template reload, dan objek sisa template dibuang saat EA mulai.
 - **v3.00**: tombol SET BE untuk SL impas instan, dengan titik impas gabungan kalau lebih dari 1 posisi searah.
 - **v3.10**: tombol PARTIAL dengan kotak isian persen atau lot, dan SET BE otomatis untuk sisa posisi. Tombol kini dua baris: aksi posisi di atas, pengaturan di bawah.
+- **v3.20**: tombol HISTORY untuk menampilkan panel history trade yang sudah ditutup hari ini. Panelnya terpisah dari kartu info, di sebelah kanan kartu. Label garis harga tidak menimpa panel ini.

@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| TPSL_Sound.mq5  v3.10  (TAN_CUSTOM_CHART)                         |
+//| TPSL_Sound.mq5  v3.20  (TAN_CUSTOM_CHART)                         |
 //| - Geser chart bebas atas-bawah (Shift + drag, bisa diatur)        |
 //| - Suara saat posisi kena TP / SL / Stop Out                       |
 //| - Suara saat TP/SL posisi digeser                                 |
@@ -18,6 +18,7 @@
 //| - Fix: teks kartu tertutup latar setelah reload (v2.91)           |
 //| - Tombol SET BE: SL ke titik impas, gabungan kalau >1 (v3.00)     |
 //| - Tombol PARTIAL: tutup sebagian, isian persen atau lot (v3.10)   |
+//| - Tombol HISTORY: panel trade tutup hari ini, kanan kartu (v3.20) |
 //| - Untung/rugi di garis SL & TP kalau tersentuh                    |
 //| - P/L hari ini + progres target harian                            |
 //| - Rem harian: kunci entry baru saat batas rugi / target tercapai  |
@@ -27,8 +28,8 @@
 //| Pasang di SATU chart saja, yaitu chart simbol yang ditradingkan.  |
 //+------------------------------------------------------------------+
 #property copyright   "Tan"
-#property version     "3.10"
-#property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, Set BE, Partial, info P/L & risk, rem harian, berita, Close All, Update EA."
+#property version     "3.20"
+#property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, Set BE, Partial, info P/L & risk, history hari ini, rem harian, berita, Close All, Update EA."
 
 #include <Trade\Trade.mqh>
 
@@ -114,6 +115,11 @@ input bool   ShowPartialBtn      = true;    // Tombol PARTIAL + kotak isian pers
 input string Partial_Default     = "50%";   // Nilai awal: "50%" = tutup 50% tiap posisi, "0.05" = tutup total 0.05 lot
 input bool   Partial_ThenBE      = true;    // Setelah PARTIAL, sisa posisi langsung SET BE
 
+input group "Panel history (kanan kartu info)"
+input bool   ShowHistoryBtn      = true;    // Tombol HISTORY ON/OFF: panel trade yang sudah ditutup hari ini
+input bool   History_Default     = false;   // Status awal panel history (bisa diubah lewat tombol HISTORY)
+input int    History_Rows        = 10;      // Jumlah baris trade maksimal di panel (1..50, terbaru di atas)
+
 input group "Auto Breakeven + Trailing (hanya simbol chart ini)"
 input bool   BE_Enable     = true;          // Aktifkan auto breakeven
 input double BE_Trigger    = 1.5;           // Pindah SL ke entry saat harga sudah untung >= ini ($1.5)
@@ -138,6 +144,8 @@ input string BE_Sound      = "news.wav";    // Suara saat breakeven terpasang ("
 #define BTN_BE     "TPSLPL_btn_be"
 #define BTN_PARTIAL  "TPSLPL_btn_partial"
 #define EDIT_PARTIAL "TPSLPL_edit_partial"
+#define BTN_HIST   "TPSLPL_btn_hist"
+#define PFX_HIST   "TPSLPL_hist_"            // semua objek panel history
 #define RELOAD_MARK "tuai-mt5-ea.reload"     // dibuat update.bat di MQL5\Files setelah compile sukses
 #define RELOAD_TPL  "tuai-mt5-ea-reload"     // template sementara untuk memuat ulang EA
 
@@ -161,6 +169,11 @@ bool     g_tsOn         = true;  // trailing stop aktif (awal dari TS_Enable, di
 bool     g_partPct      = true;  // PARTIAL: true = persen tiap posisi, false = total lot
 double   g_partVal      = 50;    // PARTIAL: persen (1..100) atau lot
 uint     g_pendingBEAt  = 0;     // GetTickCount(): SET BE otomatis setelah PARTIAL mulai saat ini (0 = tidak ada)
+bool     g_histOn       = false; // panel history tampil (awal dari History_Default, diubah lewat tombol HISTORY)
+bool     g_histDirty    = true;  // data panel history perlu dihitung ulang (ada deal baru)
+datetime g_histCalcAt   = 0;     // TimeLocal() saat data history terakhir dihitung
+datetime g_histDay      = 0;     // g_dayStart yang dipakai hitungan history terakhir
+int      g_histVer      = 0;     // naik tiap data history dihitung ulang -> panel digambar ulang
 
 bool     g_locked   = false;     // rem harian aktif
 int      g_lockCode = 0;         // 1 rugi, 2 target, 3 jumlah trade, 4 trade rugi
@@ -1055,6 +1068,8 @@ datetime g_cardShrinkAt = 0;  // kartu baru boleh menyempit lagi setelah jam ini
 // zona yang tidak boleh ditimpa label garis (piksel dari atas chart; right = jarak tepi kiri chart ke sisi kanan zona)
 int      g_cardTop = 0, g_cardBot = 0, g_cardRight = 0;   // kartu info (kiri bawah)
 int      g_btnTop  = 0, g_btnBot  = 0, g_btnRight  = 0;   // baris tombol di atas kartu
+int      g_histTop = 0, g_histBot = 0, g_histRight = 0;   // panel history (kanan kartu)
+int      g_btnSlotRight = 0;   // sisi kanan semua slot tombol yang diaktifkan, tampil atau tidak (stabil)
 #define  PANEL_MARGIN 10                                  // jarak kartu & tombol ke tepi kiri / bawah chart
 
 int ScreenDpi()
@@ -1295,10 +1310,498 @@ int CardDraw()
   }
 
 //====================================================================
+//  PANEL HISTORY (tombol HISTORY ON/OFF; terpisah dari kartu info)
+//  Trade yang sudah ditutup hari ini (jam server sejak g_dayStart), terbaru
+//  di atas, maksimal History_Rows baris, ditaruh di kanan kartu info dengan
+//  sisi bawah sejajar kartu. Data di-cache: dihitung ulang hanya saat ada
+//  deal baru, ganti hari, atau tiap 10 detik (OnTimer), BUKAN tiap tick.
+//  Objek hanya digambar ulang kalau data / posisi panel berubah.
+//  Status ON/OFF disimpan di Global Variable seperti TRAIL.
+//====================================================================
+string   g_hTime[];            // jam tutup (jam PC)
+string   g_hSym[];             // simbol
+string   g_hSide[];            // arah posisi: BUY / SELL
+string   g_hLot[];             // lot yang ditutup
+string   g_hPrice[];           // "entry -> exit"
+double   g_hPL[];              // P/L bersih: profit + swap + komisi + fee (komisi masuk dibagi sebanding lot)
+string   g_hWhy[];             // penyebab tutup: TP / SL / SO / manual / EA
+color    g_hWhyClr[];
+int      g_hCount  = 0;        // jumlah trade tutup hari ini (semua, bukan hanya yang tampil)
+int      g_hWin    = 0;        // trade untung
+int      g_hLoss   = 0;        // trade rugi
+double   g_hTotal  = 0;        // total P/L semua trade tutup hari ini
+string   g_hUsed[];            // nama objek panel yang dipakai gambar terakhir
+string   g_histKey = "";       // tanda gambar terakhir; sama -> objek tidak disentuh
+int      g_histW   = 0;        // ukuran panel terakhir (piksel)
+int      g_histH   = 0;
+
+string HistGV()
+  {
+   return("TPSL_HIST_" + _Symbol + "_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)));
+  }
+
+// status awal: dari Global Variable (bertahan saat update EA / ganti timeframe / MT5 restart),
+// kembali ke History_Default kalau input EA diubah atau EA dilepas lalu dipasang lagi
+void HistInit()
+  {
+   g_histOn = History_Default;
+   if(UninitializeReason() != REASON_PARAMETERS && GlobalVariableCheck(HistGV()))
+      g_histOn = (GlobalVariableGet(HistGV()) != 0.0);
+   GlobalVariableSet(HistGV(), g_histOn ? 1.0 : 0.0);
+   g_histDirty = true;
+  }
+
+void HistToggle()
+  {
+   g_histOn = !g_histOn;
+   GlobalVariableSet(HistGV(), g_histOn ? 1.0 : 0.0);
+   if(g_histOn)
+     {
+      RecalcHistory();   // langsung diisi, tidak menunggu timer
+      Print("Panel history ON (tombol HISTORY).");
+     }
+   else
+      Print("Panel history OFF (tombol HISTORY).");
+  }
+
+int HistRowsMax()
+  {
+   return(MathMax(1, MathMin(History_Rows, 50)));
+  }
+
+// jumlah desimal harga sebuah simbol (2 kalau simbol tidak dikenal)
+int SymDigits(const string sym)
+  {
+   long d = 0;
+   if(!SymbolInfoInteger(sym, SYMBOL_DIGITS, d))
+      return(2);
+   return((int)d);
+  }
+
+// penyebab penutupan dari DEAL_REASON deal keluar
+string HistReason(const long r, color &clr)
+  {
+   clr = Card_KeyColor;
+   if(r == DEAL_REASON_TP)
+      return("TP");
+   if(r == DEAL_REASON_SL)
+      return("SL");
+   if(r == DEAL_REASON_SO)
+     {
+      clr = PL_ColorDn;
+      return("SO");
+     }
+   if(r == DEAL_REASON_CLIENT || r == DEAL_REASON_MOBILE || r == DEAL_REASON_WEB)
+      return("manual");
+   if(r == DEAL_REASON_EXPERT)
+      return("EA");   // termasuk CLOSE ALL / PARTIAL dari EA ini
+   return("lain");
+  }
+
+int HistFind(const long &ids[], const long id)
+  {
+   for(int i = 0; i < ArraySize(ids); i++)
+      if(ids[i] == id)
+         return(i);
+   return(-1);
+  }
+
+// kumpulkan deal masuk per posisi: total lot, lot x harga (untuk harga rata-rata), komisi + fee
+void HistAddIn(long &ids[], double &vol[], double &pv[], double &cost[],
+               const long id, const double v, const double price, const double c)
+  {
+   int k = HistFind(ids, id);
+   if(k < 0)
+     {
+      k = ArraySize(ids);
+      ArrayResize(ids, k + 1);
+      ArrayResize(vol, k + 1);
+      ArrayResize(pv, k + 1);
+      ArrayResize(cost, k + 1);
+      ids[k]  = id;
+      vol[k]  = 0;
+      pv[k]   = 0;
+      cost[k] = 0;
+     }
+   vol[k]  += v;
+   pv[k]   += v * price;
+   cost[k] += c;
+  }
+
+// hitung ulang data panel history (dipanggil OnTimer / tombol, bukan tiap tick).
+// Satu HistorySelect hari ini: deal keluar (OUT / OUT_BY) = baris, harga entry dari deal
+// IN dengan DEAL_POSITION_ID yang sama di seleksi yang sama. HistorySelectByPosition hanya
+// untuk posisi yang dibuka SEBELUM hari ini (deal IN-nya di luar seleksi), sekali per posisi.
+void RecalcHistory()
+  {
+   datetime now = TimeTradeServer();
+   if(g_dayStart == 0 || now == 0)
+      return;   // awal hari belum diketahui -> dicoba lagi di timer berikutnya
+   if(!HistorySelect(g_dayStart, now + 3600))
+      return;
+
+   long     inId[];
+   double   inVol[], inPV[], inCost[];
+   int      total = HistoryDealsTotal();
+   long     oPos[], oMsc[], oWhy[];
+   datetime oTime[];
+   string   oSym[];
+   bool     oBuy[];
+   double   oVol[], oPrice[], oPL[];
+   ArrayResize(oPos, total);
+   ArrayResize(oMsc, total);
+   ArrayResize(oWhy, total);
+   ArrayResize(oTime, total);
+   ArrayResize(oSym, total);
+   ArrayResize(oBuy, total);
+   ArrayResize(oVol, total);
+   ArrayResize(oPrice, total);
+   ArrayResize(oPL, total);
+   int n = 0;
+
+//--- 1. deal hari ini: IN dikumpulkan per posisi, OUT / OUT_BY dalam cakupan = trade tutup
+   for(int i = total - 1; i >= 0; i--)
+     {
+      ulong d = HistoryDealGetTicket(i);
+      if(d == 0)
+         continue;
+      long type = HistoryDealGetInteger(d, DEAL_TYPE);
+      if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL)
+         continue;   // abaikan deposit / withdraw / bonus
+      long   entry = HistoryDealGetInteger(d, DEAL_ENTRY);
+      long   pos   = HistoryDealGetInteger(d, DEAL_POSITION_ID);
+      double vol   = HistoryDealGetDouble(d, DEAL_VOLUME);
+      double cost  = HistoryDealGetDouble(d, DEAL_COMMISSION) + HistoryDealGetDouble(d, DEAL_FEE);
+      if(entry == DEAL_ENTRY_IN)
+        {
+         HistAddIn(inId, inVol, inPV, inCost, pos, vol, HistoryDealGetDouble(d, DEAL_PRICE), cost);
+         continue;
+        }
+      if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY)
+         continue;
+      string sym = HistoryDealGetString(d, DEAL_SYMBOL);
+      if(!TodayAllSymbols && sym != _Symbol)
+         continue;
+      oPos[n]   = pos;
+      oMsc[n]   = HistoryDealGetInteger(d, DEAL_TIME_MSC);
+      oWhy[n]   = HistoryDealGetInteger(d, DEAL_REASON);
+      oTime[n]  = (datetime)HistoryDealGetInteger(d, DEAL_TIME);
+      oSym[n]   = sym;
+      oBuy[n]   = (type == DEAL_TYPE_SELL);   // deal keluar berlawanan arah dengan posisinya
+      oVol[n]   = vol;
+      oPrice[n] = HistoryDealGetDouble(d, DEAL_PRICE);
+      oPL[n]    = HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP) + cost;
+      n++;
+     }
+
+//--- 2. urutkan terbaru dulu (deal sudah dibaca dari belakang, jadi biasanya sudah urut)
+   int ord[];
+   ArrayResize(ord, n);
+   for(int i = 0; i < n; i++)
+     {
+      int j = i;
+      while(j > 0 && oMsc[ord[j - 1]] < oMsc[i])
+        {
+         ord[j] = ord[j - 1];
+         j--;
+        }
+      ord[j] = i;
+     }
+
+//--- 3. posisi yang dibuka sebelum hari ini: deal IN dicari per posisi (seleksi history berganti)
+   for(int i = 0; i < n; i++)
+     {
+      if(HistFind(inId, oPos[i]) >= 0)
+         continue;
+      HistAddIn(inId, inVol, inPV, inCost, oPos[i], 0, 0, 0);   // ditandai sudah dicari
+      if(!HistorySelectByPosition(oPos[i]))
+         continue;
+      for(int k = HistoryDealsTotal() - 1; k >= 0; k--)
+        {
+         ulong d = HistoryDealGetTicket(k);
+         if(d == 0 || HistoryDealGetInteger(d, DEAL_ENTRY) != DEAL_ENTRY_IN)
+            continue;
+         HistAddIn(inId, inVol, inPV, inCost, oPos[i], HistoryDealGetDouble(d, DEAL_VOLUME),
+                   HistoryDealGetDouble(d, DEAL_PRICE),
+                   HistoryDealGetDouble(d, DEAL_COMMISSION) + HistoryDealGetDouble(d, DEAL_FEE));
+        }
+     }
+
+//--- 4. isi cache: semua trade untuk total & winrate, hanya History_Rows terbaru untuk baris
+   int show = MathMin(n, HistRowsMax());
+   ArrayResize(g_hTime, show);
+   ArrayResize(g_hSym, show);
+   ArrayResize(g_hSide, show);
+   ArrayResize(g_hLot, show);
+   ArrayResize(g_hPrice, show);
+   ArrayResize(g_hPL, show);
+   ArrayResize(g_hWhy, show);
+   ArrayResize(g_hWhyClr, show);
+   g_hCount = n;
+   g_hWin   = 0;
+   g_hLoss  = 0;
+   g_hTotal = 0;
+   for(int r = 0; r < n; r++)
+     {
+      int    i  = ord[r];
+      int    k  = HistFind(inId, oPos[i]);
+      double pl = oPL[i];
+      double ep = 0;   // harga entry (0 = tidak diketahui)
+      if(k >= 0 && inVol[k] > 0)
+        {
+         pl += inCost[k] * MathMin(oVol[i] / inVol[k], 1.0);   // komisi masuk, sebanding lot yang ditutup
+         ep  = inPV[k] / inVol[k];
+        }
+      g_hTotal += pl;
+      double rp = NormalizeDouble(pl, 2);
+      if(rp > 0)
+         g_hWin++;
+      else if(rp < 0)
+         g_hLoss++;
+      if(r >= show)
+         continue;
+
+      int   dg  = SymDigits(oSym[i]);
+      color clr = Card_KeyColor;
+      g_hTime[r]   = LocalHHMM(oTime[i]);
+      g_hSym[r]    = oSym[i];
+      g_hSide[r]   = oBuy[i] ? "BUY" : "SELL";
+      g_hLot[r]    = DoubleToString(oVol[i], 2);
+      g_hPrice[r]  = (ep > 0 ? DoubleToString(ep, dg) : "?") + " -> " + DoubleToString(oPrice[i], dg);
+      g_hPL[r]     = pl;
+      g_hWhy[r]    = HistReason(oWhy[i], clr);
+      g_hWhyClr[r] = clr;
+     }
+
+   g_histDirty  = false;
+   g_histCalcAt = TimeLocal();
+   g_histDay    = g_dayStart;
+   g_histVer++;
+  }
+
+// isi & warna satu sel tabel: 0 jam, 1 simbol, 2 arah, 3 lot, 4 entry -> exit, 5 P/L, 6 penyebab
+string HistCell(const int i, const int j)
+  {
+   switch(j)
+     {
+      case 0:
+         return(g_hTime[i]);
+      case 1:
+         return(g_hSym[i]);
+      case 2:
+         return(g_hSide[i]);
+      case 3:
+         return(g_hLot[i]);
+      case 4:
+         return(g_hPrice[i]);
+      case 5:
+         return(Money(g_hPL[i]));
+      default:
+         break;
+     }
+   return(g_hWhy[i]);
+  }
+
+color HistCellColor(const int i, const int j)
+  {
+   if(j == 0)
+      return(Card_KeyColor);
+   if(j == 5)
+      return(Neutral(PLColor(g_hPL[i])));
+   if(j == 6)
+      return(g_hWhyClr[i]);
+   return(Card_TextColor);
+  }
+
+void HistUse(const string name)
+  {
+   int k = ArraySize(g_hUsed);
+   ArrayResize(g_hUsed, k + 1);
+   g_hUsed[k] = name;
+  }
+
+// label panel history di pojok kiri bawah (y = jarak tepi BAWAH chart ke sisi atas teks)
+void HistText(const string key, const int anchor, const int x, const int y, const string text, const color clr)
+  {
+   SetLabel(PFX_HIST + key, CORNER_LEFT_LOWER, anchor, x, y, text, clr);
+   HistUse(PFX_HIST + key);
+  }
+
+void HistRect(const string key, const int x, const int y, const int w, const int h, const color bg, const color border)
+  {
+   CardRect(PFX_HIST + key, x, y, w, h, bg, border);
+   HistUse(PFX_HIST + key);
+  }
+
+// hapus objek panel yang tidak dipakai gambar terakhir (baris berkurang, kolom simbol hilang, dst.)
+void HistSweep()
+  {
+   for(int i = ObjectsTotal(0, 0, -1) - 1; i >= 0; i--)
+     {
+      string name = ObjectName(0, i, 0, -1);
+      if(StringFind(name, PFX_HIST) != 0)
+         continue;
+      bool used = false;
+      for(int k = 0; k < ArraySize(g_hUsed); k++)
+         if(g_hUsed[k] == name)
+           {
+            used = true;
+            break;
+           }
+      if(!used)
+         ObjectDelete(0, name);
+     }
+  }
+
+// gambar panel dari cache. x0 = jarak tepi kiri chart ke sisi kiri panel, nRow = baris trade yang muat
+void HistRender(const int x0, const int nRow)
+  {
+   int    lh  = LineHeight();
+   double sc  = ScreenDpi() / 96.0;
+   int    pad = (int)MathRound(10 * sc);   // jarak teks ke tepi panel
+   int    cg  = (int)MathRound(14 * sc);   // jarak antar kolom
+   int    sep = MathMax(lh / 3, 3);        // ruang di atas & bawah garis pemisah
+   int    mar = PANEL_MARGIN;
+   bool   empty = (g_hCount == 0);
+
+   // latar dibuat lebih dulu supaya teks tergambar di atasnya
+   if(ObjectFind(0, PFX_HIST + "bg") < 0)
+      ObjectsDeleteAll(0, PFX_HIST);
+   ArrayResize(g_hUsed, 0);
+
+   string title = "HISTORY HARI INI" + (TodayAllSymbols ? "" : " " + _Symbol);
+   string cnt   = (g_hCount > nRow) ? StringFormat("%d dari %d trade", nRow, g_hCount)
+                                    : StringFormat("%d trade", g_hCount);
+   string none  = "Belum ada trade yang ditutup hari ini.";
+   int    wr    = (g_hCount > 0) ? (int)MathRound(100.0 * g_hWin / g_hCount) : 0;
+   string stats = StringFormat("Menang %d | Kalah %d | Winrate %d%%", g_hWin, g_hLoss, wr);
+
+   // kolom: lebar = isi terpanjang; kolom simbol hanya kalau TodayAllSymbols
+   string hd[7]     = {"Jam", "Simbol", "Arah", "Lot", "Entry -> Exit", "P/L", "Sebab"};
+   bool   alignR[7] = {false, false, false, true, false, true, false};   // kolom rata kanan
+   bool   useCol[7] = {true, true, true, true, true, true, true};       // kolom yang tampil
+   useCol[1] = TodayAllSymbols;
+   int    cw[7], cx[7];   // lebar & sisi kiri tiap kolom (piksel dari tepi kiri chart)
+   for(int j = 0; j < 7; j++)
+      cw[j] = TextW(hd[j]);
+   for(int i = 0; i < nRow; i++)
+      for(int j = 0; j < 7; j++)
+         cw[j] = MathMax(cw[j], TextW(HistCell(i, j)));
+   cw[5] = MathMax(cw[5], TextW(Money(g_hTotal)));   // total di footer rata kanan dengan kolom P/L
+   int x = x0 + pad;
+   for(int j = 0; j < 7; j++)
+     {
+      cx[j] = x;
+      if(useCol[j])
+         x += cw[j] + cg;
+     }
+   int tableW = x - cg - (x0 + pad);
+
+   // ukuran panel
+   int w = TextW(title) + cg + TextW(cnt);
+   if(empty)
+      w = MathMax(w, TextW(none));
+   else
+      w = MathMax(w, MathMax(tableW, TextW(stats)));
+   w += 2 * pad;
+   int h = pad + pad / 2 + lh;   // judul
+   if(empty)
+      h += lh;
+   else
+      h += lh + 2 * sep + nRow * lh + 2 * sep + 2 * lh;   // kepala kolom, baris, total, statistik
+
+   int top = mar + h;   // jarak tepi bawah chart ke sisi atas panel; sisi bawah sejajar kartu
+   HistRect("bg", x0, top, w, h, Card_BgColor, Card_BorderColor);
+
+   int y = pad;   // jarak sisi atas panel ke sisi atas baris
+   HistText("t0", ANCHOR_LEFT_UPPER, x0 + pad, top - y, title, Card_HeaderColor);
+   HistText("t1", ANCHOR_RIGHT_UPPER, x0 + w - pad, top - y, cnt, Card_KeyColor);
+   y += lh;
+   if(empty)
+     {
+      HistText("e0", ANCHOR_LEFT_UPPER, x0 + pad, top - y, none, Card_KeyColor);
+      y += lh;
+     }
+   else
+     {
+      for(int j = 0; j < 7; j++)
+         if(useCol[j])
+            HistText("h" + IntegerToString(j), alignR[j] ? ANCHOR_RIGHT_UPPER : ANCHOR_LEFT_UPPER,
+                     alignR[j] ? cx[j] + cw[j] : cx[j], top - y, hd[j], Card_KeyColor);
+      y += lh;
+      y += sep;
+      HistRect("s0", x0 + pad, top - (y - sep / 2), w - 2 * pad, 1, Card_BorderColor, Card_BorderColor);
+      y += sep;
+      for(int i = 0; i < nRow; i++)
+        {
+         for(int j = 0; j < 7; j++)
+            if(useCol[j])
+               HistText("r" + IntegerToString(i) + "c" + IntegerToString(j),
+                        alignR[j] ? ANCHOR_RIGHT_UPPER : ANCHOR_LEFT_UPPER, alignR[j] ? cx[j] + cw[j] : cx[j],
+                        top - y, HistCell(i, j), HistCellColor(i, j));
+         y += lh;
+        }
+      y += sep;
+      HistRect("s1", x0 + pad, top - (y - sep / 2), w - 2 * pad, 1, Card_BorderColor, Card_BorderColor);
+      y += sep;
+      HistText("f0", ANCHOR_LEFT_UPPER, x0 + pad, top - y, "Total", Card_KeyColor);
+      HistText("f1", ANCHOR_RIGHT_UPPER, cx[5] + cw[5], top - y, Money(g_hTotal), Neutral(PLColor(g_hTotal)));
+      y += lh;
+      HistText("f2", ANCHOR_LEFT_UPPER, x0 + pad, top - y, stats, Card_TextColor);
+      y += lh;
+     }
+   HistSweep();
+   g_histW = w;
+   g_histH = h;
+  }
+
+// dipanggil tiap UpdatePL setelah kartu & tombol digambar (zona keduanya sudah diketahui).
+// Panel OFF -> semua objeknya dihapus. Objek hanya disentuh kalau data / posisi berubah.
+void HistDraw()
+  {
+   if(!g_histOn)
+     {
+      if(ObjectFind(0, PFX_HIST + "bg") >= 0)
+         ObjectsDeleteAll(0, PFX_HIST);
+      g_histKey   = "";
+      g_histTop   = 0;
+      g_histBot   = 0;
+      g_histRight = 0;
+      return;
+     }
+
+   int chH  = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
+   int lh   = LineHeight();
+   int sep  = MathMax(lh / 3, 3);
+   int pad  = (int)MathRound(10 * ScreenDpi() / 96.0);
+   int mar  = PANEL_MARGIN;
+   // di kanan kartu; slot tombol yang lebih lebar dari kartu ikut dihindari. Slot dipakai (bukan
+   // tombol yang tampil) supaya panel tidak bergeser saat tombol posisi muncul / hilang
+   int left = MathMax(g_cardBot > 0 ? g_cardRight : 0, g_btnSlotRight);
+   int x0   = (left > 0) ? left + mar : mar;
+
+   // baris trade yang muat di tinggi chart (judul, kepala kolom, total, statistik, 2 pemisah)
+   int fixH = pad + pad / 2 + 4 * lh + 4 * sep;
+   int nRow = MathMax(0, MathMin(ArraySize(g_hTime), (chH - 2 * mar - fixH) / MathMax(lh, 1)));
+
+   string key = StringFormat("%d|%d|%d|%d", g_histVer, x0, lh, nRow);
+   if(key != g_histKey || ObjectFind(0, PFX_HIST + "bg") < 0)
+     {
+      HistRender(x0, nRow);
+      g_histKey = key;
+     }
+
+   // zona panel (piksel dari atas chart) supaya label garis harga tidak menimpanya
+   g_histTop   = chH - (mar + g_histH);
+   g_histBot   = chH - mar;
+   g_histRight = x0 + g_histW;
+  }
+
+//====================================================================
 //  LABEL GARIS HARGA (posisi / pending / SL / TP)
 //  Dikumpulkan dulu selama UpdatePL, lalu ditata SETELAH kartu digambar:
 //  - label yang berdekatan didorong supaya tidak saling menumpuk
-//  - label yang menabrak kartu info / baris tombol (chart sempit) digeser ke kanan kartu
+//  - label yang menabrak kartu info / baris tombol / panel history (chart sempit) digeser ke kanannya
 //====================================================================
 string g_llName[];
 double g_llPrice[];
@@ -1402,8 +1905,8 @@ void LineLabelsDraw(const int chartH)
             yb[i] = yb[i + 1] - lh;
      }
 
-   // 4. label rata kanan chart. Kalau sejajar kartu / baris tombol (kiri bawah) DAN sampai menabraknya
-   //    (chart sempit), label pindah ke sebelah kanan kartu, tetap di garisnya
+   // 4. label rata kanan chart. Kalau sejajar kartu / baris tombol / panel history (kiri bawah) DAN
+   //    sampai menabraknya (chart sempit), label pindah ke sebelah kanannya, tetap di garisnya
    int chartW = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS, 0);
    for(int i = 0; i < m; i++)
      {
@@ -1414,6 +1917,8 @@ void LineLabelsDraw(const int chartH)
          minLeft = MathMax(minLeft, g_cardRight + gap);
       if(HitsZone(top, bot, g_btnTop, g_btnBot))
          minLeft = MathMax(minLeft, g_btnRight + gap);
+      if(HitsZone(top, bot, g_histTop, g_histBot))
+         minLeft = MathMax(minLeft, g_histRight + gap);
       if(minLeft > 0 && chartW - 6 - TextW(g_llText[k]) < minLeft)
          SetLabel(g_llName[k], CORNER_LEFT_UPPER, ANCHOR_LEFT_LOWER, minLeft, yb[i], g_llText[k], g_llClr[k]);
       else
@@ -1716,7 +2221,8 @@ void UpdatePL()
 
    int cardTop = CardDraw();   // jarak tepi bawah chart ke sisi atas kartu
    DrawButtons(cardTop);
-   LineLabelsDraw(chartH);   // terakhir: zona kartu & tombol sudah diketahui
+   HistDraw();                 // panel history di kanan kartu (zona kartu & slot tombol sudah diketahui)
+   LineLabelsDraw(chartH);     // terakhir: zona kartu, tombol & panel history sudah diketahui
    ChartRedraw(0);
   }
 
@@ -1809,8 +2315,8 @@ void DrawPartialEdit(const int x, const int y, const int w, const int h)
   }
 
 // dua baris tombol di ATAS kartu (kiri bawah):
-//   baris atas  : [PARTIAL][50%] [SET BE] [CLOSE ALL]   <- hanya muncul kalau ada posisi
-//   baris bawah : [UPDATE EA] [TRAIL ON/OFF]            <- selalu ada, tepat di atas kartu
+//   baris atas  : [PARTIAL][50%] [SET BE] [CLOSE ALL]          <- hanya muncul kalau ada posisi
+//   baris bawah : [UPDATE EA] [TRAIL ON/OFF] [HISTORY ON/OFF]  <- selalu ada, tepat di atas kartu
 // posisi masing-masing TETAP, jadi muncul/hilangnya tombol posisi tidak menggeser tombol lain
 // base = jarak tepi bawah chart ke sisi atas kartu
 void DrawButtons(const int base)
@@ -1823,11 +2329,13 @@ void DrawButtons(const int base)
    int    wE    = (int)MathRound(56 * sc);
    int    wT    = (int)MathRound(95 * sc);
    int    wU    = (int)MathRound(90 * sc);
+   int    wH    = (int)MathRound(112 * sc);
    int    gap   = (int)MathRound(6 * sc);
    // baris bawah (pengaturan)
    int    yA    = base + gap + h;        // jarak tepi bawah chart ke sisi atas tombol
    int    xU    = PANEL_MARGIN;          // UPDATE EA: paling kiri, rata dengan kartu
    int    xT    = xU + wU + gap;         // TRAIL
+   int    xH    = xT + wT + gap;         // HISTORY: kanan TRAIL
    // baris atas (aksi posisi)
    int    yB    = yA + gap + h;
    int    xP    = PANEL_MARGIN;          // PARTIAL
@@ -1881,6 +2389,20 @@ void DrawButtons(const int base)
    else
       ObjectDelete(0, BTN_TRAIL);
 
+   if(ShowHistoryBtn)
+     {
+      if(g_histOn)
+         DrawButton(BTN_HIST, xH, yA, wH, h, "HISTORY: ON", C'0,120,80', clrWhite, C'0,85,55');
+      else
+         DrawButton(BTN_HIST, xH, yA, wH, h, "HISTORY: OFF", C'45,52,64', Card_KeyColor, Card_BorderColor);
+      ObjectSetString(0, BTN_HIST, OBJPROP_TOOLTIP,
+                      g_histOn ? "Panel history trade hari ini tampil di kanan kartu info. Klik untuk menyembunyikan."
+                               : "Klik untuk menampilkan panel history trade hari ini di kanan kartu info.");
+      right = MathMax(right, xH + wH);
+     }
+   else
+      ObjectDelete(0, BTN_HIST);
+
    if(ShowBEBtn && SymbolPositions() > 0)
      {
       DrawButton(BTN_BE, xB, y, wB, h, "SET BE", C'30,90,160', clrWhite, C'20,60,110');
@@ -1906,6 +2428,23 @@ void DrawButtons(const int base)
    g_btnTop   = (right > 0) ? chH - (rowB ? yB : yA) : 0;
    g_btnBot   = (right > 0) ? chH - yA + h : 0;
    g_btnRight = right;
+
+   // sisi kanan semua slot tombol yang diaktifkan, tampil atau tidak: panel history ditaruh di
+   // kanannya kalau lebih lebar dari kartu, tanpa bergeser saat tombol posisi muncul / hilang
+   int slot = 0;
+   if(ShowPartialBtn)
+      slot = MathMax(slot, xE + wE);
+   if(ShowBEBtn)
+      slot = MathMax(slot, xB + wB);
+   if(ShowCloseAll)
+      slot = MathMax(slot, xC + wC);
+   if(ShowUpdateBtn)
+      slot = MathMax(slot, xU + wU);
+   if(ShowTrailBtn)
+      slot = MathMax(slot, xT + wT);
+   if(ShowHistoryBtn)
+      slot = MathMax(slot, xH + wH);
+   g_btnSlotRight = slot;
   }
 
 //====================================================================
@@ -2627,9 +3166,13 @@ int OnInit()
       ChartSetInteger(0, CHART_EVENT_MOUSE_MOVE, true);   // perlu untuk geser chart atas-bawah
    TrailInit();
    PartialInit();
-   PrintFormat("TPSL_Sound v3.10 aktif untuk %s. Trailing stop %s. PARTIAL %s.", _Symbol, g_tsOn ? "ON" : "OFF", PartialText());
+   HistInit();
+   PrintFormat("TPSL_Sound v3.20 aktif untuk %s. Trailing stop %s. PARTIAL %s. History %s.", _Symbol,
+               g_tsOn ? "ON" : "OFF", PartialText(), g_histOn ? "ON" : "OFF");
    ApplyAutoSLTP();
    RecalcToday();
+   if(g_histOn)
+      RecalcHistory();   // butuh g_dayStart dari RecalcToday
    LoadLock();
    if(ShowNews)
       RefreshNews();
@@ -2641,10 +3184,11 @@ void OnDeinit(const int reason)
   {
    EventKillTimer();
    ObjectsDeleteAll(0, PFX);
-   if(reason == REASON_REMOVE)   // EA dilepas -> dipasang lagi nanti mulai dari input TS_Enable & Partial_Default
+   if(reason == REASON_REMOVE)   // EA dilepas -> dipasang lagi nanti mulai dari input TS_Enable, Partial_Default & History_Default
      {
       GlobalVariableDel(TrailGV());
       GlobalVariableDel(PartGV());
+      GlobalVariableDel(HistGV());
      }
    ChartRedraw(0);
   }
@@ -2669,6 +3213,9 @@ void OnTimer()
    ManageBETS();
    if(g_todayDirty || TimeLocal() - g_todayCalcAt >= 5)
       RecalcToday();
+   // panel history: hitung ulang hanya saat ada deal baru, ganti hari, atau tiap 10 detik
+   if(g_histOn && (g_histDirty || g_histDay != g_dayStart || TimeLocal() - g_histCalcAt >= 10))
+      RecalcHistory();
    CheckGuard();
    if(ShowNews && (TimeLocal() - g_newsFetchedAt >= 300 ||
                    (g_newsTime > 0 && TimeTradeServer() - g_newsTime > 300)))
@@ -2716,6 +3263,13 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       UpdatePL();   // warna & teks tombol langsung berubah
      }
 
+   if(id == CHARTEVENT_OBJECT_CLICK && sparam == BTN_HIST)
+     {
+      ObjectSetInteger(0, BTN_HIST, OBJPROP_STATE, false);
+      HistToggle();
+      UpdatePL();   // panel langsung muncul / hilang, warna tombol ikut
+     }
+
    if(id == CHARTEVENT_OBJECT_CLICK && sparam == BTN_BE)
      {
       ObjectSetInteger(0, BTN_BE, OBJPROP_STATE, false);
@@ -2744,7 +3298,10 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
                         const MqlTradeResult &result)
   {
    if(trans.type == TRADE_TRANSACTION_DEAL_ADD)
+     {
       g_todayDirty = true;   // ada deal baru -> P/L hari ini dihitung ulang
+      g_histDirty  = true;   // ... begitu juga panel history (di OnTimer berikutnya)
+     }
 
    // TP/SL posisi digeser (perubahan posisi tanpa deal)
    if(trans.type == TRADE_TRANSACTION_POSITION)
