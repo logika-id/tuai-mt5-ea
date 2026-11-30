@@ -1,0 +1,2052 @@
+//+------------------------------------------------------------------+
+//| TPSL_Sound.mq5  v2.50  (TAN_CUSTOM_CHART)                         |
+//| - Geser chart bebas atas-bawah (Shift + drag, bisa diatur)        |
+//| - Suara saat posisi kena TP / SL / Stop Out                       |
+//| - Suara saat TP/SL posisi digeser                                 |
+//| - SL/TP otomatis untuk pending order (opsional juga posisi)       |
+//| - Auto Breakeven + Trailing Stop (hanya mengetatkan SL)           |
+//| - Info P/L, risk & R:R di garis posisi dan pending order          |
+//| - Harga ditulis di label garis entry / pending / SL / TP (v2.10)  |
+//| - Panel kanan atas jadi kartu + Balance & Equity (v2.20)          |
+//| - P/L hari ini juga dalam rupiah, kurs tetap (v2.30)              |
+//| - Label garis tidak menimpa kartu & tidak saling tumpuk (v2.40)   |
+//| - Rugi floating = peringatan; kunci hanya dari rugi tutup (v2.50) |
+//| - Untung/rugi di garis SL & TP kalau tersentuh                    |
+//| - P/L hari ini + progres target harian                            |
+//| - Rem harian: kunci entry baru saat batas rugi / target tercapai  |
+//| - Spread, hitung mundur candle, hitung mundur berita penting      |
+//| - Sesi pasar aktif (Asia/London/NY) + sesi berikutnya & jamnya    |
+//| - Tombol CLOSE ALL (dengan konfirmasi Yes/No)                     |
+//| Pasang di SATU chart saja, yaitu chart simbol yang ditradingkan.  |
+//+------------------------------------------------------------------+
+#property copyright   "Tan"
+#property version     "2.50"
+#property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, info P/L & risk, rem harian, berita, Close All."
+
+#include <Trade\Trade.mqh>
+
+enum ENUM_PAN_MODE
+  {
+   PAN_OFF   = 0,   // Mati
+   PAN_SHIFT = 1,   // Shift + drag
+   PAN_CTRL  = 2,   // Ctrl + drag
+   PAN_FREE  = 3    // Drag biasa (bisa bentrok dengan alat gambar)
+  };
+
+input group "Geser chart bebas (atas-bawah)"
+input ENUM_PAN_MODE PanMode = PAN_SHIFT;    // Cara menggeser chart ke atas/bawah
+
+input group "Suara"
+input string SoundTP       = "ok.wav";      // Suara saat TP (file di folder MT5\Sounds)
+input string SoundSL       = "timeout.wav"; // Suara saat SL / Stop Out
+input bool   ShowAlert     = false;         // Tampilkan popup Alert juga
+input bool   SendPush      = false;         // Kirim push ke HP (isi MetaQuotes ID dulu)
+input bool   SoundOnModify = true;          // Bunyi saat TP/SL posisi digeser
+input string SoundModify   = "expert.wav";  // Suara saat TP/SL digeser
+
+input group "SL/TP otomatis (hanya simbol chart ini)"
+input bool   AutoSLTP_Pending   = true;     // Pasang SL/TP awal ke pending order
+input bool   AutoSLTP_Positions = false;    // Pasang juga ke posisi market (one-click BUY/SELL)
+input double AutoSL_Distance    = 3.0;      // Jarak SL dari harga entry (harga, 3.0 = $3; 0 = tidak)
+input double AutoTP_Distance    = 2.0;      // Jarak TP dari harga entry (harga, 2.0 = $2; 0 = tidak)
+
+input group "Info P/L di chart (hanya simbol chart ini)"
+input bool   ShowPL      = true;            // Tampilkan ringkasan P/L di pojok kanan atas
+input bool   ShowPLLine  = true;            // Tulis P/L, risk & R:R di samping garis posisi / pending
+input bool   ShowSLTPLine = true;           // Tulis untung/rugi di garis SL & TP kalau tersentuh
+input bool   ShowLinePrice = true;          // Tulis harga di label garis entry / pending / SL / TP
+input int    PL_FontSize = 10;              // Ukuran huruf
+input color  PL_ColorUp  = clrLime;         // Warna saat plus
+input color  PL_ColorDn  = clrTomato;       // Warna saat minus
+input bool   ShowToday       = true;        // Tampilkan P/L hari ini (sudah tutup, termasuk komisi & swap)
+input bool   TodayAllSymbols = true;        // true = semua simbol di akun, false = hanya simbol chart ini
+input double DailyTargetPct  = 3.0;         // Target harian (% balance awal hari; 0 = tanpa target)
+input double IDR_Rate        = 14000;       // Kurs rupiah untuk P/L hari ini (0 = tidak ditampilkan)
+
+input group "Kartu info (pojok kanan atas)"
+input color  Card_BgColor     = C'20,24,32';    // Warna latar kartu
+input color  Card_BorderColor = C'58,66,80';    // Warna garis tepi & pemisah
+input color  Card_HeaderColor = C'110,124,145'; // Warna judul seksi (AKUN, HARI INI, PASAR)
+input color  Card_KeyColor    = C'140,148,160'; // Warna nama baris
+input color  Card_TextColor   = C'225,228,234'; // Warna nilai netral
+
+input group "Rem harian"
+input bool   Guard_Enable       = true;     // Aktifkan rem harian
+input double Guard_MaxLossPct   = 2.0;      // Kunci kalau rugi yg SUDAH DITUTUP hari ini mencapai -X%; floating lewat batas = peringatan saja (0 = off)
+input bool   Guard_StopAtTarget = true;     // Kunci juga kalau target harian (DailyTargetPct) tercapai
+input int    Guard_MaxTrades    = 0;        // Kunci kalau trade tutup hari ini >= ini (0 = off)
+input int    Guard_MaxLosses    = 0;        // Kunci kalau trade rugi hari ini >= ini (0 = off)
+input bool   Guard_Block        = true;     // true = entry baru ditutup/dihapus otomatis; false = peringatan saja
+
+input group "Info pasar"
+input bool   ShowSpreadCandle = true;       // Tampilkan spread & hitung mundur candle
+input double Spread_Warn      = 0.30;       // Spread dianggap lebar kalau >= ini ($)
+input bool   ShowNews         = true;       // Tampilkan hitung mundur berita berdampak tinggi
+input string News_Currency    = "USD";      // Mata uang berita
+input int    News_AlertMin    = 5;          // Bunyi X menit sebelum berita (0 = tanpa bunyi)
+input string News_Sound       = "alert.wav";// Suara peringatan berita
+input bool   ShowSessions     = true;       // Tampilkan sesi aktif & sesi berikutnya (Asia, London, NY)
+
+input group "Tombol Close All"
+input bool   ShowCloseAll        = true;    // Tampilkan tombol CLOSE ALL di chart
+input bool   CloseAll_AllSymbols = false;   // false = hanya simbol chart ini, true = semua simbol
+input bool   CloseAll_Pending    = false;   // Ikut hapus pending order
+input bool   CloseAll_Confirm    = true;    // Minta konfirmasi Yes/No sebelum menutup
+input int    CloseAll_Deviation  = 50;      // Slippage maksimum (point; 50 = $0.50 di XAUUSD)
+
+input group "Auto Breakeven + Trailing (hanya simbol chart ini)"
+input bool   BE_Enable     = true;          // Aktifkan auto breakeven
+input double BE_Trigger    = 1.5;           // Pindah SL ke entry saat harga sudah untung >= ini ($1.5)
+input double BE_Buffer     = 0.10;          // SL = entry + buffer, untuk menutup komisi ($0.10)
+input bool   TS_Enable     = true;          // Aktifkan trailing stop
+input double TS_Start      = 3.0;           // Trailing mulai saat harga sudah untung >= ini ($3)
+input double TS_Distance   = 1.5;           // Jarak SL di belakang harga saat trailing ($1.5)
+input double TS_Step       = 0.20;          // SL baru dikirim hanya kalau maju minimal ini ($0.20)
+input bool   BE_ManualOnly = true;          // Hanya posisi yang dibuka manual (bukan EA/n8n/MCP)
+input string BE_Sound      = "news.wav";    // Suara saat breakeven terpasang ("" = tanpa suara)
+
+#define PFX       "TPSLPL_"
+#define PFX_POS   "TPSLPL_pos_"
+#define PFX_ORD   "TPSLPL_ord_"
+#define PFX_SL    "TPSLPL_sl_"
+#define PFX_TP    "TPSLPL_tp_"
+#define BTN_CLOSE "TPSLPL_btn_close"
+
+CTrade trade;
+ulong  g_done[];       // tiket yang sudah diurus SL/TP otomatis (berhasil atau menyerah)
+ulong  g_tryTicket[];  // tiket yang gagal dimodifikasi
+int    g_tryCount[];   // jumlah percobaan per tiket
+bool   g_warnedAlgo = false;
+
+double   g_todayPL     = 0;      // P/L tertutup hari ini (profit + swap + komisi + fee)
+double   g_todayPct    = 0;      // dalam % balance awal hari
+int      g_todayTrades = 0;      // jumlah penutupan posisi hari ini
+int      g_todayLosses = 0;      // jumlah penutupan yang rugi hari ini
+bool     g_todayDirty  = true;   // perlu dihitung ulang
+datetime g_todayCalcAt = 0;
+datetime g_dayStart    = 0;      // awal hari (jam server broker)
+
+uint     g_selfModUntil = 0;     // GetTickCount(): sampai kapan perubahan SL dianggap buatan EA (tanpa bunyi)
+uint     g_betsCooldown = 0;     // jeda setelah gagal geser SL
+
+bool     g_locked   = false;     // rem harian aktif
+int      g_lockCode = 0;         // 1 rugi, 2 target, 3 jumlah trade, 4 trade rugi
+datetime g_lockTime = 0;         // jam server saat terkunci
+datetime g_lockDay  = 0;         // hari server saat terkunci
+bool     g_warnLoss = false;     // rugi tutup + floating lewat batas selagi posisi terbuka -> peringatan saja
+
+datetime g_newsTime      = 0;    // jam server berita penting berikutnya
+string   g_newsName      = "";
+int      g_newsMore      = 0;    // berita lain di jam yang sama
+bool     g_newsOk        = false;
+datetime g_newsFetchedAt = 0;
+datetime g_newsAlerted   = 0;
+
+bool     g_panActive   = false;  // sedang menggeser chart atas-bawah
+int      g_panLastY    = 0;
+uint     g_lastChartUpd = 0;     // pembatas refresh label saat chart digeser
+
+string   g_sesName[3] = {"Asia", "London", "NY"};
+string   g_dayName[7] = {"Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"};
+
+//====================================================================
+//  UTIL
+//====================================================================
+bool IsManual(const long reason)
+  {
+   return(reason == POSITION_REASON_CLIENT || reason == POSITION_REASON_MOBILE || reason == POSITION_REASON_WEB);
+  }
+
+bool IsManualOrder(const long reason)
+  {
+   return(reason == ORDER_REASON_CLIENT || reason == ORDER_REASON_MOBILE || reason == ORDER_REASON_WEB);
+  }
+
+bool TradeAllowed()
+  {
+   return(TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED));
+  }
+
+string Money(const double v)
+  {
+   double r = NormalizeDouble(v, 2);
+   string s = (r > 0 ? "+" : (r < 0 ? "-" : ""));
+   string ccy = AccountInfoString(ACCOUNT_CURRENCY);
+   if(ccy == "USD")
+      return(s + "$" + DoubleToString(MathAbs(r), 2));
+   return(s + DoubleToString(MathAbs(r), 2) + " " + ccy);
+  }
+
+string Signed(const double v, const int digits)
+  {
+   double r = NormalizeDouble(v, digits);
+   return((r > 0 ? "+" : (r < 0 ? "-" : "")) + DoubleToString(MathAbs(r), digits));
+  }
+
+color PLColor(const double v)
+  {
+   double r = NormalizeDouble(v, 2);
+   return(r > 0 ? PL_ColorUp : (r < 0 ? PL_ColorDn : clrSilver));
+  }
+
+// harga dengan jumlah desimal simbol chart ini
+string PriceText(const double p)
+  {
+   return(DoubleToString(p, (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS)));
+  }
+
+// nama jenis pending order
+string PendingName(const ENUM_ORDER_TYPE type)
+  {
+   switch(type)
+     {
+      case ORDER_TYPE_BUY_LIMIT:
+         return("BUY LIMIT");
+      case ORDER_TYPE_SELL_LIMIT:
+         return("SELL LIMIT");
+      case ORDER_TYPE_BUY_STOP:
+         return("BUY STOP");
+      case ORDER_TYPE_SELL_STOP:
+         return("SELL STOP");
+      case ORDER_TYPE_BUY_STOP_LIMIT:
+         return("BUY STOP LIMIT");
+      case ORDER_TYPE_SELL_STOP_LIMIT:
+         return("SELL STOP LIMIT");
+      default:
+         break;
+     }
+   return("PENDING");
+  }
+
+// selisih jam server broker dengan jam PC (detik, dibulatkan ke menit)
+long ServerOffset()
+  {
+   return((long)MathRound((double)(TimeTradeServer() - TimeLocal()) / 60.0) * 60);
+  }
+
+// jam server -> "HH:MM" jam PC (WIB)
+string LocalHHMM(const datetime serverTime)
+  {
+   return(TimeToString((datetime)(serverTime - ServerOffset()), TIME_MINUTES));
+  }
+
+string Dur(long s)
+  {
+   if(s < 0)
+      s = -s;
+   if(s < 60)
+      return(IntegerToString(s) + "dtk");
+   if(s < 3600)
+      return(IntegerToString(s / 60) + "mnt");
+   if(s >= 86400)
+      return(IntegerToString(s / 86400) + "hr " + IntegerToString((s % 86400) / 3600) + "j");
+   long m = (s % 3600) / 60;
+   return(IntegerToString(s / 3600) + "j" + (m > 0 ? IntegerToString(m) + "mnt" : ""));
+  }
+
+string MMSS(const long s)
+  {
+   int h = (int)(s / 3600), m = (int)((s % 3600) / 60), sec = (int)(s % 60);
+   if(h > 0)
+      return(StringFormat("%d:%02d:%02d", h, m, sec));
+   return(StringFormat("%d:%02d", m, sec));
+  }
+
+//====================================================================
+//  SL/TP OTOMATIS
+//====================================================================
+bool IsDone(const ulong t)
+  {
+   for(int i = 0; i < ArraySize(g_done); i++)
+      if(g_done[i] == t)
+         return(true);
+   return(false);
+  }
+
+void MarkDone(const ulong t)
+  {
+   int n = ArraySize(g_done);
+   ArrayResize(g_done, n + 1);
+   g_done[n] = t;
+  }
+
+int AddTry(const ulong t)
+  {
+   for(int i = 0; i < ArraySize(g_tryTicket); i++)
+      if(g_tryTicket[i] == t)
+         return(++g_tryCount[i]);
+   int n = ArraySize(g_tryTicket);
+   ArrayResize(g_tryTicket, n + 1);
+   ArrayResize(g_tryCount, n + 1);
+   g_tryTicket[n] = t;
+   g_tryCount[n]  = 1;
+   return(1);
+  }
+
+void Finish(const ulong t, const bool ok, const string what, const double sl, const double tp, const int digits)
+  {
+   if(ok)
+     {
+      MarkDone(t);
+      PrintFormat("SL/TP otomatis dipasang ke %s #%I64u | SL %s | TP %s", what, t,
+                  DoubleToString(sl, digits), DoubleToString(tp, digits));
+     }
+   else
+     {
+      int n = AddTry(t);
+      PrintFormat("Gagal pasang SL/TP otomatis ke %s #%I64u (percobaan %d): %u %s", what, t, n,
+                  trade.ResultRetcode(), trade.ResultRetcodeDescription());
+      if(n >= 3)
+         MarkDone(t);   // menyerah setelah 3x, jangan spam broker
+     }
+  }
+
+void ApplyAutoSLTP()
+  {
+   if(!AutoSLTP_Pending && !AutoSLTP_Positions)
+      return;
+   if(AutoSL_Distance <= 0 && AutoTP_Distance <= 0)
+      return;
+
+   if(!TradeAllowed())
+     {
+      if(!g_warnedAlgo)
+         Print("Fitur otomatis butuh tombol Algo Trading menyala + 'Allow Algo Trading' di properti EA.");
+      g_warnedAlgo = true;
+      return;
+     }
+   g_warnedAlgo = false;
+
+   int digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+
+//--- pending order
+   if(AutoSLTP_Pending)
+      for(int i = OrdersTotal() - 1; i >= 0; i--)
+        {
+         ulong t = OrderGetTicket(i);
+         if(t == 0 || IsDone(t))
+            continue;
+         if(OrderGetString(ORDER_SYMBOL) != _Symbol)
+            continue;
+
+         ENUM_ORDER_TYPE type = (ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE);
+         bool isBuy  = (type == ORDER_TYPE_BUY_LIMIT  || type == ORDER_TYPE_BUY_STOP  || type == ORDER_TYPE_BUY_STOP_LIMIT);
+         bool isSell = (type == ORDER_TYPE_SELL_LIMIT || type == ORDER_TYPE_SELL_STOP || type == ORDER_TYPE_SELL_STOP_LIMIT);
+         if(!isBuy && !isSell)
+            continue;   // order market yang sedang diproses, bukan pending
+
+         double sl = OrderGetDouble(ORDER_SL);
+         double tp = OrderGetDouble(ORDER_TP);
+         bool needSL = (sl == 0.0 && AutoSL_Distance > 0);
+         bool needTP = (tp == 0.0 && AutoTP_Distance > 0);
+         if(!needSL && !needTP)
+           {
+            MarkDone(t);
+            continue;
+           }
+
+         double price     = OrderGetDouble(ORDER_PRICE_OPEN);
+         double stoplimit = OrderGetDouble(ORDER_PRICE_STOPLIMIT);
+         double entry     = (type == ORDER_TYPE_BUY_STOP_LIMIT || type == ORDER_TYPE_SELL_STOP_LIMIT) ? stoplimit : price;
+
+         double newSL = sl, newTP = tp;
+         if(needSL)
+            newSL = NormalizeDouble(isBuy ? entry - AutoSL_Distance : entry + AutoSL_Distance, digits);
+         if(needTP)
+            newTP = NormalizeDouble(isBuy ? entry + AutoTP_Distance : entry - AutoTP_Distance, digits);
+
+         ENUM_ORDER_TYPE_TIME tt  = (ENUM_ORDER_TYPE_TIME)OrderGetInteger(ORDER_TYPE_TIME);
+         datetime             exp = (datetime)OrderGetInteger(ORDER_TIME_EXPIRATION);
+
+         bool ok = trade.OrderModify(t, price, newSL, newTP, tt, exp, stoplimit);
+         Finish(t, ok, "order", newSL, newTP, digits);
+        }
+
+//--- posisi market (opsional)
+   if(AutoSLTP_Positions)
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+        {
+         ulong t = PositionGetTicket(i);
+         if(t == 0 || IsDone(t))
+            continue;
+         if(PositionGetString(POSITION_SYMBOL) != _Symbol)
+            continue;
+
+         double sl = PositionGetDouble(POSITION_SL);
+         double tp = PositionGetDouble(POSITION_TP);
+         bool needSL = (sl == 0.0 && AutoSL_Distance > 0);
+         bool needTP = (tp == 0.0 && AutoTP_Distance > 0);
+         if(!needSL && !needTP)
+           {
+            MarkDone(t);
+            continue;
+           }
+
+         double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+         bool   isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+
+         double newSL = sl, newTP = tp;
+         if(needSL)
+            newSL = NormalizeDouble(isBuy ? entry - AutoSL_Distance : entry + AutoSL_Distance, digits);
+         if(needTP)
+            newTP = NormalizeDouble(isBuy ? entry + AutoTP_Distance : entry - AutoTP_Distance, digits);
+
+         bool ok = trade.PositionModify(t, newSL, newTP);
+         Finish(t, ok, "posisi", newSL, newTP, digits);
+        }
+  }
+
+//====================================================================
+//  AUTO BREAKEVEN + TRAILING
+//====================================================================
+void ManageBETS()
+  {
+   if(!BE_Enable && !TS_Enable)
+      return;
+   if(GetTickCount() < g_betsCooldown)
+      return;
+   if(!TradeAllowed())
+      return;
+
+   int    digits  = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   double point   = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   double minDist = (SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) + 1) * point;
+   double bid     = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double ask     = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   if(bid <= 0 || ask <= 0)
+      return;
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol)
+         continue;
+      if(BE_ManualOnly && !IsManual(PositionGetInteger(POSITION_REASON)))
+         continue;
+
+      bool   isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+      double sl    = PositionGetDouble(POSITION_SL);
+      double tp    = PositionGetDouble(POSITION_TP);
+      double cur   = isBuy ? bid : ask;                    // harga penutupan posisi
+      double gain  = isBuy ? cur - entry : entry - cur;    // untung dalam harga
+
+      double target = 0;       // SL yang diinginkan (0 = belum ada)
+      bool   isBE   = false;
+
+      if(BE_Enable && gain >= BE_Trigger)
+        {
+         target = isBuy ? entry + BE_Buffer : entry - BE_Buffer;
+         isBE   = true;
+        }
+      if(TS_Enable && gain >= TS_Start)
+        {
+         double ts = isBuy ? cur - TS_Distance : cur + TS_Distance;
+         if(target == 0 || (isBuy ? ts > target : ts < target))
+           {
+            target = ts;
+            isBE   = false;
+           }
+        }
+      if(target == 0)
+         continue;
+
+      // patuhi jarak minimum dari harga (stops level broker)
+      if(isBuy)
+         target = MathMin(target, bid - minDist);
+      else
+         target = MathMax(target, ask + minDist);
+      target = NormalizeDouble(target, digits);
+
+      // hanya MENGETATKAN SL, tidak pernah melonggarkan
+      double step    = isBE ? point : MathMax(TS_Step, point);
+      bool   improve = (sl == 0.0) || (isBuy ? target >= sl + step : target <= sl - step);
+      if(!improve)
+         continue;
+
+      g_selfModUntil = GetTickCount() + 2000;   // supaya suara "TP/SL digeser" tidak bunyi
+      if(trade.PositionModify(t, target, tp))
+        {
+         PrintFormat("%s #%I64u: SL -> %s (untung %s)", isBE ? "Breakeven" : "Trailing", t,
+                     DoubleToString(target, digits), DoubleToString(gain, digits));
+         if(isBE && BE_Sound != "")
+            PlaySound(BE_Sound);
+        }
+      else
+        {
+         PrintFormat("Gagal geser SL #%I64u: %u %s", t, trade.ResultRetcode(), trade.ResultRetcodeDescription());
+         g_betsCooldown = GetTickCount() + 2000;
+        }
+     }
+  }
+
+//====================================================================
+//  P/L HARI INI
+//====================================================================
+void RecalcToday()
+  {
+   datetime now = TimeTradeServer();
+   if(now == 0)
+      return;
+   MqlDateTime dt;
+   TimeToStruct(now, dt);
+   dt.hour = 0;
+   dt.min  = 0;
+   dt.sec  = 0;
+   datetime dayStart = StructToTime(dt);
+
+   double pl     = 0;
+   int    trades = 0, losses = 0;
+   if(HistorySelect(dayStart, now + 3600))
+      for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+        {
+         ulong d = HistoryDealGetTicket(i);
+         if(d == 0)
+            continue;
+         long type = HistoryDealGetInteger(d, DEAL_TYPE);
+         if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL)
+            continue;   // abaikan deposit / withdraw / bonus
+         if(!TodayAllSymbols && HistoryDealGetString(d, DEAL_SYMBOL) != _Symbol)
+            continue;
+         double v = HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP)
+                  + HistoryDealGetDouble(d, DEAL_COMMISSION) + HistoryDealGetDouble(d, DEAL_FEE);
+         pl += v;
+         long entry = HistoryDealGetInteger(d, DEAL_ENTRY);
+         if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY)
+           {
+            trades++;
+            if(v < 0)
+               losses++;
+           }
+        }
+
+   double base = AccountInfoDouble(ACCOUNT_BALANCE) - pl;   // perkiraan balance awal hari
+   g_todayPL     = pl;
+   g_todayPct    = (base > 0 ? pl / base * 100.0 : 0);
+   g_todayTrades = trades;
+   g_todayLosses = losses;
+   g_dayStart    = dayStart;
+   g_todayDirty  = false;
+   g_todayCalcAt = TimeLocal();
+  }
+
+//====================================================================
+//  REM HARIAN
+//====================================================================
+bool GuardScope(const string sym)
+  {
+   return(TodayAllSymbols || sym == _Symbol);
+  }
+
+double FloatingScope()
+  {
+   double f = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || !GuardScope(PositionGetString(POSITION_SYMBOL)))
+         continue;
+      f += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+     }
+   return(f);
+  }
+
+// P/L hari ini (tutup + floating) dalam % balance awal hari
+double DayPctWithFloating()
+  {
+   double base = AccountInfoDouble(ACCOUNT_BALANCE) - g_todayPL;
+   return(base > 0 ? (g_todayPL + FloatingScope()) / base * 100.0 : 0);
+  }
+
+string GVName(const string key)
+  {
+   return("TPSL_LOCK_" + key + "_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)));
+  }
+
+void SaveLock()
+  {
+   GlobalVariableSet(GVName("DAY"), (double)g_lockDay);
+   GlobalVariableSet(GVName("T"), (double)g_lockTime);
+   GlobalVariableSet(GVName("C"), (double)g_lockCode);
+   GlobalVariableSet(GVName("V"), 250);   // penanda: kunci disimpan oleh v2.50+
+  }
+
+// kunci tetap berlaku walau MT5 / EA di-restart di hari yang sama
+void LoadLock()
+  {
+   if(g_dayStart == 0 || !GlobalVariableCheck(GVName("DAY")))
+      return;
+   datetime day = (datetime)GlobalVariableGet(GVName("DAY"));
+   if(day != g_dayStart)
+      return;
+   int code = (int)GlobalVariableGet(GVName("C"));
+   // kunci rugi dari versi < 2.50 bisa terpicu rugi FLOATING; pakai hanya kalau rugi yang sudah ditutup memang lewat batas
+   if(code == 1 && !GlobalVariableCheck(GVName("V")) && !(Guard_MaxLossPct > 0 && g_todayPct <= -Guard_MaxLossPct))
+     {
+      GlobalVariableDel(GVName("DAY"));
+      Print("Rem harian: kunci lama yang terpicu rugi floating dilepas (aturan v2.50).");
+      return;
+     }
+   g_locked   = true;
+   g_lockDay  = day;
+   g_lockTime = (datetime)GlobalVariableGet(GVName("T"));
+   g_lockCode = code;
+  }
+
+string LockReason()
+  {
+   switch(g_lockCode)
+     {
+      case 1:
+         return("batas rugi harian -" + DoubleToString(Guard_MaxLossPct, 1) + "%");
+      case 2:
+         return("target harian tercapai");
+      case 3:
+         return("batas " + IntegerToString(Guard_MaxTrades) + " trade/hari");
+      case 4:
+         return("batas " + IntegerToString(Guard_MaxLosses) + " trade rugi/hari");
+     }
+   return("rem aktif");
+  }
+
+void DeletePendingInScope()
+  {
+   if(!TradeAllowed())
+      return;
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong t = OrderGetTicket(i);
+      if(t == 0 || !GuardScope(OrderGetString(ORDER_SYMBOL)))
+         continue;
+      if(!IsManualOrder(OrderGetInteger(ORDER_REASON)))
+         continue;
+      ENUM_ORDER_TYPE type = (ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE);
+      if(type == ORDER_TYPE_BUY || type == ORDER_TYPE_SELL)
+         continue;
+      if(trade.OrderDelete(t))
+         PrintFormat("Rem harian: pending order #%I64u dihapus.", t);
+     }
+  }
+
+// tutup posisi manual yang dibuka SETELAH kunci aktif
+void EnforceLock()
+  {
+   if(!TradeAllowed())
+      return;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || !GuardScope(PositionGetString(POSITION_SYMBOL)))
+         continue;
+      if(!IsManual(PositionGetInteger(POSITION_REASON)))
+         continue;
+      if((datetime)PositionGetInteger(POSITION_TIME) <= g_lockTime)
+         continue;   // posisi yang sudah ada sebelum kunci dibiarkan
+      if(trade.PositionClose(t))
+        {
+         string msg = StringFormat("REM HARIAN: posisi baru #%I64u langsung ditutup (%s). Trading dikunci sampai %s.",
+                                   t, LockReason(), LocalHHMM(g_lockDay + 86400));
+         Print(msg);
+         Alert(msg);
+        }
+     }
+   DeletePendingInScope();
+  }
+
+void CheckGuard()
+  {
+   if(!Guard_Enable || g_dayStart == 0)
+     {
+      g_locked   = false;
+      g_warnLoss = false;
+      return;
+     }
+   if(g_locked && g_lockDay != g_dayStart)   // sudah ganti hari -> kunci lepas
+     {
+      g_locked   = false;
+      g_lockCode = 0;
+     }
+
+   // yang MENGUNCI hanya hasil trade yang sudah ditutup; rugi floating cukup peringatan (di bawah)
+   if(!g_locked)
+     {
+      int code = 0;
+      if(Guard_MaxLossPct > 0 && g_todayPct <= -Guard_MaxLossPct)
+         code = 1;
+      else if(Guard_StopAtTarget && DailyTargetPct > 0 && g_todayPct >= DailyTargetPct)
+         code = 2;
+      else if(Guard_MaxTrades > 0 && g_todayTrades >= Guard_MaxTrades)
+         code = 3;
+      else if(Guard_MaxLosses > 0 && g_todayLosses >= Guard_MaxLosses)
+         code = 4;
+      if(code != 0)
+        {
+         g_locked   = true;
+         g_lockCode = code;
+         g_lockTime = TimeTradeServer();
+         g_lockDay  = g_dayStart;
+         SaveLock();
+         string msg = "REM HARIAN AKTIF: " + LockReason() + ". Entry baru " +
+                      (Guard_Block ? "dikunci" : "sebaiknya dihentikan") + " sampai " + LocalHHMM(g_lockDay + 86400) + ".";
+         Print(msg);
+         Alert(msg);
+        }
+     }
+
+   // peringatan: rugi tutup + floating lewat batas selagi posisi masih terbuka -> TIDAK mengunci apa pun
+   bool   warn   = false;
+   double dayPct = 0;
+   if(!g_locked && Guard_MaxLossPct > 0)
+     {
+      dayPct = DayPctWithFloating();
+      // jeda 10%: peringatan baru lepas kalau rugi jelas membaik, supaya tidak bunyi berulang di sekitar batas
+      warn = (dayPct <= -Guard_MaxLossPct) || (g_warnLoss && dayPct <= -Guard_MaxLossPct * 0.9);
+     }
+   if(warn && !g_warnLoss)
+     {
+      string msg = "PERINGATAN rugi harian " + Signed(dayPct, 2) + "% (batas -" + DoubleToString(Guard_MaxLossPct, 1) +
+                   "%). Posisi masih terbuka, entry TIDAK dikunci. Kunci aktif kalau rugi yang sudah ditutup mencapai batas.";
+      Print(msg);
+      Alert(msg);
+     }
+   g_warnLoss = warn;
+
+   if(g_locked && Guard_Block)
+      EnforceLock();   // hanya menutup posisi BARU setelah kunci; posisi lama & CLOSE ALL tidak diganggu
+  }
+
+//====================================================================
+//  INFO PASAR: CANDLE & BERITA
+//====================================================================
+string TfName(const ENUM_TIMEFRAMES tf)
+  {
+   return(StringSubstr(EnumToString(tf), 7));   // "PERIOD_M5" -> "M5"
+  }
+
+string CandleText()
+  {
+   ENUM_TIMEFRAMES list[3];
+   list[0] = (ENUM_TIMEFRAMES)_Period;
+   list[1] = PERIOD_M5;
+   list[2] = PERIOD_M15;
+   long   now = (long)TimeTradeServer();
+   string out = "";
+   for(int i = 0; i < 3; i++)
+     {
+      bool dup = false;
+      for(int k = 0; k < i; k++)
+         if(list[k] == list[i])
+            dup = true;
+      if(dup)
+         continue;
+      int ps = PeriodSeconds(list[i]);
+      if(ps <= 0 || ps > 86400)
+         continue;
+      long rem = ps - (now % ps);
+      out += (out == "" ? "" : "  ") + TfName(list[i]) + " " + MMSS(rem);
+     }
+   return(out);
+  }
+
+void RefreshNews()
+  {
+   g_newsFetchedAt = TimeLocal();
+   g_newsTime = 0;
+   g_newsName = "";
+   g_newsMore = 0;
+   g_newsOk   = false;
+   datetime now = TimeTradeServer();
+   if(now == 0)
+      return;
+
+   MqlCalendarValue vals[];
+   if(!CalendarValueHistory(vals, now - 900, now + 3 * 86400, NULL, News_Currency))
+      return;
+   g_newsOk = true;
+
+   for(int i = 0; i < ArraySize(vals); i++)
+     {
+      if(vals[i].time < now - 300)
+         continue;   // sudah lewat lebih dari 5 menit
+      MqlCalendarEvent ev;
+      if(!CalendarEventById(vals[i].event_id, ev))
+         continue;
+      if(ev.importance != CALENDAR_IMPORTANCE_HIGH)
+         continue;
+      if(g_newsTime == 0 || vals[i].time < g_newsTime)
+        {
+         g_newsTime = vals[i].time;
+         g_newsName = ev.name;
+         g_newsMore = 0;
+        }
+      else if(vals[i].time == g_newsTime)
+         g_newsMore++;
+     }
+  }
+
+string NewsText(color &clr)
+  {
+   clr = clrSilver;
+   if(!g_newsOk)
+      return("Berita: kalender belum tersedia");
+   if(g_newsTime == 0)
+      return("Berita " + News_Currency + ": tidak ada yg berdampak tinggi 3 hari ke depan");
+
+   string name = g_newsName;
+   if(StringLen(name) > 26)
+      name = StringSubstr(name, 0, 25) + "..";
+   if(g_newsMore > 0)
+      name += " +" + IntegerToString(g_newsMore);
+
+   long secs = (long)(g_newsTime - TimeTradeServer());
+   if(secs > 0)
+     {
+      if(secs <= 300)
+         clr = PL_ColorDn;
+      else if(secs <= 1800)
+         clr = clrOrange;
+      return("Berita " + name + " " + LocalHHMM(g_newsTime) + " (" + Dur(secs) + " lagi)");
+     }
+   clr = PL_ColorDn;
+   return("BERITA RILIS: " + name + " (" + Dur(secs) + " lalu)");
+  }
+
+void CheckNewsAlert()
+  {
+   if(!ShowNews || News_AlertMin <= 0 || g_newsTime == 0 || g_newsAlerted == g_newsTime)
+      return;
+   long secs = (long)(g_newsTime - TimeTradeServer());
+   if(secs > 0 && secs <= (long)News_AlertMin * 60)
+     {
+      g_newsAlerted = g_newsTime;
+      PlaySound(News_Sound);
+      PrintFormat("Berita %s dalam %s (%s).", g_newsName, Dur(secs), LocalHHMM(g_newsTime));
+     }
+  }
+
+//====================================================================
+//  SESI PASAR (otomatis ikut DST Eropa & Amerika)
+//====================================================================
+datetime MkUTC(const int y, const int mon, const int d, const int h)
+  {
+   MqlDateTime t;
+   t.year = y;
+   t.mon  = mon;
+   t.day  = d;
+   t.hour = h;
+   t.min  = 0;
+   t.sec  = 0;
+   t.day_of_week = 0;
+   t.day_of_year = 0;
+   return(StructToTime(t));
+  }
+
+int Dow(const int y, const int mon, const int d)
+  {
+   MqlDateTime t;
+   TimeToStruct(MkUTC(y, mon, d, 0), t);
+   return(t.day_of_week);   // 0 = Minggu
+  }
+
+int NthSunday(const int y, const int mon, const int n)
+  {
+   int first = 1 + (7 - Dow(y, mon, 1)) % 7;
+   return(first + 7 * (n - 1));
+  }
+
+int LastSunday31(const int y, const int mon)   // bulan 31 hari (Maret, Oktober)
+  {
+   return(31 - Dow(y, mon, 31));
+  }
+
+bool UsDst(const datetime utc)   // minggu ke-2 Maret s/d minggu ke-1 November
+  {
+   MqlDateTime t;
+   TimeToStruct(utc, t);
+   datetime a = MkUTC(t.year, 3, NthSunday(t.year, 3, 2), 7);
+   datetime b = MkUTC(t.year, 11, NthSunday(t.year, 11, 1), 6);
+   return(utc >= a && utc < b);
+  }
+
+bool EuDst(const datetime utc)   // minggu terakhir Maret s/d minggu terakhir Oktober
+  {
+   MqlDateTime t;
+   TimeToStruct(utc, t);
+   datetime a = MkUTC(t.year, 3, LastSunday31(t.year, 3), 1);
+   datetime b = MkUTC(t.year, 10, LastSunday31(t.year, 10), 1);
+   return(utc >= a && utc < b);
+  }
+
+// jam buka (UTC) sesi s pada hari UTC day0; tiap sesi 9 jam
+datetime SessionOpen(const int s, const datetime day0)
+  {
+   datetime noon = day0 + 12 * 3600;
+   if(s == 0)
+      return(day0);                                       // Tokyo 09:00 JST   = 00:00 UTC
+   if(s == 1)
+      return(day0 + (EuDst(noon) ? 7 : 8) * 3600);        // London 08:00 waktu London
+   return(day0 + (UsDst(noon) ? 12 : 13) * 3600);         // New York 08:00 waktu New York
+  }
+
+long LocalOffsetUTC()
+  {
+   return((long)MathRound((double)(TimeLocal() - TimeGMT()) / 60.0) * 60);
+  }
+
+// dua baris: sesi aktif (txt) dan sesi berikutnya (nxt); label MT5 maksimal 63 karakter
+void SessionLines(string &txt, color &clr, string &nxt, color &nclr)
+  {
+   clr  = clrSilver;
+   nclr = clrSilver;
+   nxt  = "";
+   datetime now = TimeGMT();
+   MqlDateTime t;
+   TimeToStruct(now, t);
+   datetime today0 = MkUTC(t.year, t.mon, t.day, 0);
+
+   string   active    = "";
+   int      nActive   = 0;
+   datetime nextOpen  = 0;
+   int      nextS     = -1;
+   datetime firstClose = 0;     // sesi aktif yang paling cepat tutup
+   int      closeS     = -1;
+   for(int d = -1; d <= 4; d++)
+     {
+      datetime    day0 = today0 + d * 86400;
+      MqlDateTime dd;
+      TimeToStruct(day0, dd);
+      if(dd.day_of_week == 0 || dd.day_of_week == 6)
+         continue;   // Sabtu/Minggu tidak ada sesi
+      for(int s = 0; s < 3; s++)
+        {
+         datetime op = SessionOpen(s, day0);
+         datetime cl = op + 9 * 3600;
+         if(now >= op && now < cl)
+           {
+            if(StringFind(active, g_sesName[s]) < 0)
+              {
+               active += (active == "" ? "" : "+") + g_sesName[s];
+               nActive++;
+              }
+            if(firstClose == 0 || cl < firstClose)
+              {
+               firstClose = cl;
+               closeS     = s;
+              }
+           }
+         else if(op > now && (nextOpen == 0 || op < nextOpen))
+           {
+            nextOpen = op;
+            nextS    = s;
+           }
+        }
+     }
+
+   // akhir pekan: Jumat setelah NY tutup s/d Minggu malam (UTC)
+   bool weekend = (t.day_of_week == 6) || (t.day_of_week == 0 && t.hour < 22) ||
+                  (t.day_of_week == 5 && now >= SessionOpen(2, today0) + 9 * 3600);
+   txt = (active == "") ? (weekend ? "Pasar tutup (weekend)" : "Sesi sepi") : "Sesi " + active;
+   if(closeS >= 0)   // berapa lama lagi sesi aktif tutup
+     {
+      string left = Dur((long)(firstClose - now));
+      txt += (nActive > 1) ? " (" + g_sesName[closeS] + " tutup " + left + " lagi)" : " (sisa " + left + ")";
+     }
+   if(nextS >= 0)
+     {
+      long        off  = LocalOffsetUTC();
+      long        secs = (long)(nextOpen - now);
+      MqlDateTime a, b;
+      TimeToStruct((datetime)(now + off), a);
+      TimeToStruct((datetime)(nextOpen + off), b);
+      string when = TimeToString((datetime)(nextOpen + off), TIME_MINUTES);
+      if(a.day != b.day)
+         when = g_dayName[b.day_of_week] + " " + when;
+      nxt = "Berikutnya " + g_sesName[nextS] + " " + when + " (" + Dur(secs) + " lagi)";
+      if(secs <= 900)
+         nclr = clrOrange;   // sesi baru buka <= 15 menit lagi
+     }
+  }
+
+//====================================================================
+//  LABEL DI CHART
+//====================================================================
+int LineHeight()
+  {
+   int dpi = TerminalInfoInteger(TERMINAL_SCREEN_DPI);
+   if(dpi <= 0)
+      dpi = 96;
+   return((int)MathRound(PL_FontSize * dpi / 72.0 * 1.5));
+  }
+
+void SetLabel(const string name, const int corner, const int anchor,
+              const int x, const int y, const string text, const color clr)
+  {
+   if(ObjectFind(0, name) < 0)
+     {
+      ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, name, OBJPROP_BACK, false);
+      ObjectSetString(0, name, OBJPROP_FONT, "Consolas");
+      ObjectSetInteger(0, name, OBJPROP_FONTSIZE, PL_FontSize);
+     }
+   ObjectSetInteger(0, name, OBJPROP_CORNER, corner);
+   ObjectSetInteger(0, name, OBJPROP_ANCHOR, anchor);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetString(0, name, OBJPROP_TEXT, text);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, name, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
+  }
+
+// baris ringkasan di pojok kanan atas
+void PanelLine(const string key, const int row, const string text, const color clr)
+  {
+   int lh = LineHeight();
+   SetLabel(PFX + key, CORNER_RIGHT_UPPER, ANCHOR_RIGHT_UPPER, 10, lh + 4 + row * lh, text, clr);
+  }
+
+//====================================================================
+//  KARTU INFO (pojok kanan atas)
+//====================================================================
+#define PFX_CARD "TPSLPL_card_"
+
+string   g_cKey[];
+string   g_cVal[];
+color    g_cClr[];
+int      g_cKind[];           // 0 = nama | nilai, 1 = judul seksi, 2 = spanduk (satu kolom)
+int      g_cardDrawn    = 0;  // jumlah baris yang objeknya sudah dibuat
+int      g_cardW        = 0;  // lebar kartu (piksel)
+datetime g_cardShrinkAt = 0;  // kartu baru boleh menyempit lagi setelah jam ini (supaya tidak goyang)
+
+// zona yang tidak boleh ditimpa label garis (piksel; left = jarak tepi kanan chart ke sisi kiri zona)
+int      g_cardTop = 0, g_cardBot = 0, g_cardLeft = 0;   // kartu info
+int      g_btnTop  = 0, g_btnBot  = 0, g_btnLeft  = 0;   // tombol CLOSE ALL
+
+int ScreenDpi()
+  {
+   int dpi = TerminalInfoInteger(TERMINAL_SCREEN_DPI);
+   return(dpi > 0 ? dpi : 96);
+  }
+
+// jumlah uang tanpa tanda +, dengan pemisah ribuan: $2,880.07
+string Amount(const double v)
+  {
+   string s   = DoubleToString(MathAbs(v), 2);
+   int    dot = StringFind(s, ".");
+   string ip  = (dot >= 0) ? StringSubstr(s, 0, dot) : s;
+   string fp  = (dot >= 0) ? StringSubstr(s, dot) : "";
+   string out = "";
+   int    len = StringLen(ip);
+   for(int i = 0; i < len; i++)
+     {
+      if(i > 0 && (len - i) % 3 == 0)
+         out += ",";
+      out += StringSubstr(ip, i, 1);
+     }
+   string sign = (NormalizeDouble(v, 2) < 0) ? "-" : "";
+   string ccy  = AccountInfoString(ACCOUNT_CURRENCY);
+   if(ccy == "USD")
+      return(sign + "$" + out + fp);
+   return(sign + out + fp + " " + ccy);
+  }
+
+// dolar akun -> rupiah bulat dengan pemisah ribuan titik: +Rp553.000
+string Rupiah(const double usd)
+  {
+   double v   = MathRound(usd * IDR_Rate);
+   string ip  = DoubleToString(MathAbs(v), 0);
+   string out = "";
+   int    len = StringLen(ip);
+   for(int i = 0; i < len; i++)
+     {
+      if(i > 0 && (len - i) % 3 == 0)
+         out += ".";
+      out += StringSubstr(ip, i, 1);
+     }
+   return((v > 0 ? "+" : (v < 0 ? "-" : "")) + "Rp" + out);
+  }
+
+string AfterPrefix(const string s, const string prefix)
+  {
+   if(StringFind(s, prefix) == 0)
+      return(StringSubstr(s, StringLen(prefix)));
+   return(s);
+  }
+
+// warna abu-abu bawaan diganti warna nilai netral kartu
+color Neutral(const color c)
+  {
+   return(c == clrSilver ? Card_TextColor : c);
+  }
+
+// lebar teks dalam piksel dengan font panel (ambil yang terbesar: ukuran asli vs taksiran Consolas)
+int TextW(const string s)
+  {
+   if(s == "")
+      return(0);
+   uint w = 0, h = 0;
+   TextSetFont("Consolas", -PL_FontSize * 10);
+   TextGetSize(s, w, h);
+   int est = (int)MathCeil(StringLen(s) * 0.56 * PL_FontSize * ScreenDpi() / 72.0);
+   return(MathMax((int)w, est));
+  }
+
+void CardReset()
+  {
+   ArrayResize(g_cKey, 0);
+   ArrayResize(g_cVal, 0);
+   ArrayResize(g_cClr, 0);
+   ArrayResize(g_cKind, 0);
+  }
+
+void CardAdd(const int kind, const string key, const string val, const color clr)
+  {
+   int k = ArraySize(g_cKind);
+   ArrayResize(g_cKey, k + 1);
+   ArrayResize(g_cVal, k + 1);
+   ArrayResize(g_cClr, k + 1);
+   ArrayResize(g_cKind, k + 1);
+   g_cKey[k]  = key;
+   g_cVal[k]  = val;
+   g_cClr[k]  = clr;
+   g_cKind[k] = kind;
+  }
+
+void CardRow(const string key, const string val, const color clr)
+  {
+   CardAdd(0, key, val, clr);
+  }
+
+void CardHeader(const string title)
+  {
+   CardAdd(1, title, "", Card_HeaderColor);
+  }
+
+void CardBanner(const string text, const color clr)
+  {
+   CardAdd(2, text, "", clr);
+  }
+
+// kotak (latar kartu / garis pemisah); pojok kanan: x = jarak tepi kanan chart ke sisi kiri kotak
+void CardRect(const string name, const int x, const int y, const int w, const int h,
+              const color bg, const color border)
+  {
+   if(ObjectFind(0, name) < 0)
+     {
+      ObjectCreate(0, name, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, name, OBJPROP_BACK, false);
+      ObjectSetInteger(0, name, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+      ObjectSetInteger(0, name, OBJPROP_WIDTH, 1);
+     }
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, name, OBJPROP_YSIZE, h);
+   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, border);
+   ObjectSetInteger(0, name, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
+  }
+
+void CardDeleteFrom(const int from)
+  {
+   for(int i = from; i < g_cardDrawn; i++)
+     {
+      ObjectDelete(0, PFX_CARD + "k" + IntegerToString(i));
+      ObjectDelete(0, PFX_CARD + "v" + IntegerToString(i));
+      ObjectDelete(0, PFX_CARD + "d" + IntegerToString(i));
+     }
+  }
+
+// gambar kartu dari baris yang sudah dikumpulkan; hasil = y sisi bawah kartu
+int CardDraw()
+  {
+   int    n   = ArraySize(g_cKind);
+   int    lh  = LineHeight();
+   double sc  = ScreenDpi() / 96.0;
+   int    pad = (int)MathRound(10 * sc);   // jarak teks ke tepi kartu
+   int    gap = (int)MathRound(18 * sc);   // jarak minimal kolom nama ke kolom nilai
+   int    mar = 10;                        // jarak kartu ke tepi kanan chart
+   int    top = lh + 2;                    // di bawah nama EA di pojok kanan atas
+   int    sep = MathMax(lh / 3, 3);        // ruang di atas & bawah garis pemisah
+   string bg  = PFX_CARD + "bg";
+
+   if(n == 0)
+     {
+      CardDeleteFrom(0);
+      g_cardDrawn = 0;
+      ObjectDelete(0, bg);
+      g_cardTop = 0;
+      g_cardBot = 0;
+      return(top);
+     }
+
+   // lebar: kolom nama + kolom nilai, atau spanduk/judul yang paling panjang
+   int keyW = 0, valW = 0, fullW = 0;
+   for(int i = 0; i < n; i++)
+     {
+      if(g_cKind[i] == 0)
+        {
+         keyW = MathMax(keyW, TextW(g_cKey[i]));
+         valW = MathMax(valW, TextW(g_cVal[i]));
+        }
+      else
+         fullW = MathMax(fullW, TextW(g_cKey[i]));
+     }
+   int w = MathMax(keyW + gap + valW, fullW) + 2 * pad;
+   if(w > g_cardW || TimeLocal() >= g_cardShrinkAt)
+     {
+      if(w != g_cardW)
+         g_cardShrinkAt = TimeLocal() + 30;
+      g_cardW = w;
+     }
+   w = g_cardW;
+
+   // tinggi
+   int h = pad + pad / 2;
+   for(int i = 0; i < n; i++)
+     {
+      h += lh;
+      if(g_cKind[i] == 1 && i > 0)
+         h += 2 * sep;
+     }
+
+   // latar dibuat lebih dulu supaya teks tergambar di atasnya
+   if(ObjectFind(0, bg) < 0)
+      CardDeleteFrom(0);
+   int x0 = mar + w;
+   CardRect(bg, x0, top, w, h, Card_BgColor, Card_BorderColor);
+
+   // catat zona kartu supaya label garis harga tidak menimpanya
+   g_cardTop  = top;
+   g_cardBot  = top + h;
+   g_cardLeft = x0;
+
+   int y = top + pad;
+   for(int i = 0; i < n; i++)
+     {
+      string kn = PFX_CARD + "k" + IntegerToString(i);
+      string vn = PFX_CARD + "v" + IntegerToString(i);
+      string dn = PFX_CARD + "d" + IntegerToString(i);
+      if(g_cKind[i] == 1 && i > 0)
+        {
+         y += sep;
+         CardRect(dn, x0 - pad, y - sep / 2, w - 2 * pad, 1, Card_BorderColor, Card_BorderColor);
+         y += sep;
+        }
+      else
+         ObjectDelete(0, dn);
+
+      if(g_cKind[i] == 0)
+        {
+         SetLabel(kn, CORNER_RIGHT_UPPER, ANCHOR_LEFT_UPPER, x0 - pad, y, g_cKey[i], Card_KeyColor);
+         SetLabel(vn, CORNER_RIGHT_UPPER, ANCHOR_RIGHT_UPPER, mar + pad, y, g_cVal[i], g_cClr[i]);
+        }
+      else
+        {
+         SetLabel(kn, CORNER_RIGHT_UPPER, ANCHOR_LEFT_UPPER, x0 - pad, y, g_cKey[i], g_cClr[i]);
+         ObjectDelete(0, vn);
+        }
+      y += lh;
+     }
+   CardDeleteFrom(n);
+   g_cardDrawn = n;
+   return(top + h);
+  }
+
+//====================================================================
+//  LABEL GARIS HARGA (posisi / pending / SL / TP)
+//  Dikumpulkan dulu selama UpdatePL, lalu ditata SETELAH kartu digambar:
+//  - label yang berdekatan didorong supaya tidak saling menumpuk
+//  - label yang sejajar kartu info / tombol CLOSE ALL digeser ke kiri kartu
+//====================================================================
+string g_llName[];
+double g_llPrice[];
+string g_llText[];
+color  g_llClr[];
+
+void LineLabelReset()
+  {
+   ArrayResize(g_llName, 0);
+   ArrayResize(g_llPrice, 0);
+   ArrayResize(g_llText, 0);
+   ArrayResize(g_llClr, 0);
+  }
+
+// teks di ujung kanan sebuah garis harga; baru digambar oleh LineLabelsDraw()
+void LineLabelAdd(const string name, const double price, const string text, const color clr)
+  {
+   int k = ArraySize(g_llName);
+   ArrayResize(g_llName, k + 1);
+   ArrayResize(g_llPrice, k + 1);
+   ArrayResize(g_llText, k + 1);
+   ArrayResize(g_llClr, k + 1);
+   g_llName[k]  = name;
+   g_llPrice[k] = price;
+   g_llText[k]  = text;
+   g_llClr[k]   = clr;
+  }
+
+void HideLabel(const string name)
+  {
+   if(ObjectFind(0, name) >= 0)
+      ObjectSetInteger(0, name, OBJPROP_TIMEFRAMES, OBJ_NO_PERIODS);
+  }
+
+// tinggi satu label garis + sedikit jarak (piksel)
+int LineLabelH()
+  {
+   return((int)MathRound(PL_FontSize * ScreenDpi() / 72.0 * 1.35));
+  }
+
+// true kalau pita vertikal [top, bot] mengenai zona [zTop, zBot]
+bool HitsZone(const int top, const int bot, const int zTop, const int zBot)
+  {
+   return(zBot > zTop && top < zBot && bot > zTop);
+  }
+
+void LineLabelsDraw(const int chartH)
+  {
+   int n = ArraySize(g_llName);
+   if(n == 0)
+      return;
+
+   datetime tm  = iTime(_Symbol, _Period, 0);
+   int      lh  = LineLabelH();
+   int      gap = (int)MathRound(8 * ScreenDpi() / 96.0);   // jarak label ke sisi kiri kartu
+   int      idx[];
+   int      yb[];                                          // sisi bawah label (piksel dari atas)
+   ArrayResize(idx, n);
+   ArrayResize(yb, n);
+
+   // 1. posisi asli: sisi bawah label 1 piksel di atas garisnya
+   int m = 0;
+   for(int i = 0; i < n; i++)
+     {
+      int x = 0, y = 0;
+      if(!ChartTimePriceToXY(0, 0, tm, g_llPrice[i], x, y) || y < 0 || y > chartH)
+        {
+         HideLabel(g_llName[i]);   // garis sedang di luar layar
+         continue;
+        }
+      idx[m] = i;
+      yb[m]  = y - 1;
+      m++;
+     }
+   if(m == 0)
+      return;
+
+   // 2. urutkan dari atas ke bawah layar
+   for(int i = 1; i < m; i++)
+     {
+      int ki = idx[i], ky = yb[i], j = i - 1;
+      while(j >= 0 && yb[j] > ky)
+        {
+         idx[j + 1] = idx[j];
+         yb[j + 1]  = yb[j];
+         j--;
+        }
+      idx[j + 1] = ki;
+      yb[j + 1]  = ky;
+     }
+
+   // 3. label yang bertumpuk didorong ke bawah; kalau lewat bawah chart, rombongan naik
+   for(int i = 1; i < m; i++)
+      if(yb[i] < yb[i - 1] + lh)
+         yb[i] = yb[i - 1] + lh;
+   if(yb[m - 1] > chartH)
+     {
+      yb[m - 1] = chartH;
+      for(int i = m - 2; i >= 0; i--)
+         if(yb[i] > yb[i + 1] - lh)
+            yb[i] = yb[i + 1] - lh;
+     }
+
+   // 4. sejajar kartu info / tombol CLOSE ALL -> pindah ke sebelah kiri kartu, tetap di garisnya
+   for(int i = 0; i < m; i++)
+     {
+      int top = yb[i] - lh, bot = yb[i];
+      int x   = 6;
+      if(HitsZone(top, bot, g_cardTop, g_cardBot))
+         x = MathMax(x, g_cardLeft + gap);
+      if(HitsZone(top, bot, g_btnTop, g_btnBot))
+         x = MathMax(x, g_btnLeft + gap);
+      int k = idx[i];
+      SetLabel(g_llName[k], CORNER_RIGHT_UPPER, ANCHOR_RIGHT_LOWER, x, yb[i], g_llText[k], g_llClr[k]);
+     }
+  }
+
+// hapus label milik posisi / order yang sudah tidak ada
+void CleanupLabels(const string prefix, const ulong &tickets[])
+  {
+   for(int i = ObjectsTotal(0, 0, OBJ_LABEL) - 1; i >= 0; i--)
+     {
+      string name = ObjectName(0, i, 0, OBJ_LABEL);
+      if(StringFind(name, prefix) != 0)
+         continue;
+      ulong t = (ulong)StringToInteger(StringSubstr(name, StringLen(prefix)));
+      bool found = false;
+      for(int k = 0; k < ArraySize(tickets); k++)
+         if(tickets[k] == t)
+           {
+            found = true;
+            break;
+           }
+      if(!found)
+         ObjectDelete(0, name);
+     }
+  }
+
+// label di garis SL & TP: berapa untung/rugi kalau garis itu tersentuh
+void DrawLevelLabels(const ulong t, const bool hasSL, const double sl, const double pSL,
+                     const bool hasTP, const double tp, const double pTP,
+                     ulong &slT[], ulong &tpT[])
+  {
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   if(hasSL)
+     {
+      string s = "SL ";
+      if(ShowLinePrice)
+         s += PriceText(sl) + " | ";
+      s += Money(pSL);
+      if(bal > 0)
+         s += " (" + Signed(pSL / bal * 100.0, 1) + "%)";
+      LineLabelAdd(PFX_SL + IntegerToString((long)t), sl, s, PLColor(pSL));
+      int k = ArraySize(slT);
+      ArrayResize(slT, k + 1);
+      slT[k] = t;
+     }
+   if(hasTP)
+     {
+      string s = "TP ";
+      if(ShowLinePrice)
+         s += PriceText(tp) + " | ";
+      s += Money(pTP);
+      if(bal > 0)
+         s += " (" + Signed(pTP / bal * 100.0, 1) + "%)";
+      LineLabelAdd(PFX_TP + IntegerToString((long)t), tp, s, PLColor(pTP));
+      int k = ArraySize(tpT);
+      ArrayResize(tpT, k + 1);
+      tpT[k] = t;
+     }
+  }
+
+// teks risk & R:R untuk satu posisi / pending order
+string RiskText(const bool hasSL, const double pSL, const bool hasTP, const double pTP)
+  {
+   if(!hasSL)
+      return("TANPA SL");
+   if(NormalizeDouble(pSL, 2) >= 0)
+      return("SL " + Money(pSL) + " aman");
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   string s = "risk " + Money(pSL);
+   if(bal > 0)
+      s += " (" + DoubleToString(-pSL / bal * 100.0, 1) + "%)";
+   if(hasTP && pTP > 0)
+      s += " | R:R " + DoubleToString(pTP / -pSL, 1);
+   return(s);
+  }
+
+void UpdatePL()
+  {
+   int    digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   int    chartH = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
+   double totPL = 0, totTP = 0, totSL = 0, totVol = 0;
+   int    n = 0;
+   bool   allTP = true, allSL = true;
+   ulong  posTickets[];
+   ulong  ordTickets[];
+   ulong  slTickets[];
+   ulong  tpTickets[];
+
+   LineLabelReset();
+
+//--- posisi terbuka
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol)
+         continue;
+
+      double vol   = PositionGetDouble(POSITION_VOLUME);
+      double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+      double cur   = PositionGetDouble(POSITION_PRICE_CURRENT);
+      double sl    = PositionGetDouble(POSITION_SL);
+      double tp    = PositionGetDouble(POSITION_TP);
+      double pl    = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      bool   isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      ENUM_ORDER_TYPE ot = isBuy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+
+      double pTP = 0, pSL = 0;
+      bool   hasTP = (tp > 0 && OrderCalcProfit(ot, _Symbol, vol, entry, tp, pTP));
+      bool   hasSL = (sl > 0 && OrderCalcProfit(ot, _Symbol, vol, entry, sl, pSL));
+      if(hasTP)
+         totTP += pTP;
+      else
+         allTP = false;
+      if(hasSL)
+         totSL += pSL;
+      else
+         allSL = false;
+
+      totPL  += pl;
+      totVol += vol;
+      n++;
+
+      int k = ArraySize(posTickets);
+      ArrayResize(posTickets, k + 1);
+      posTickets[k] = t;
+
+      if(ShowPLLine)
+        {
+         double move = isBuy ? cur - entry : entry - cur;   // gerak harga searah posisi
+         string txt  = Money(pl) + " (" + Signed(move, digits) + ") | " + RiskText(hasSL, pSL, hasTP, pTP);
+         if(ShowLinePrice)
+            txt = (isBuy ? "BUY " : "SELL ") + PriceText(entry) + " | " + txt;
+         LineLabelAdd(PFX_POS + IntegerToString((long)t), entry, txt, PLColor(pl));
+        }
+      if(ShowSLTPLine)
+         DrawLevelLabels(t, hasSL, sl, pSL, hasTP, tp, pTP, slTickets, tpTickets);
+     }
+   CleanupLabels(PFX_POS, posTickets);
+
+//--- pending order: risk & R:R sebelum terjemput
+   if(ShowPLLine || ShowSLTPLine)
+      for(int i = OrdersTotal() - 1; i >= 0; i--)
+        {
+         ulong t = OrderGetTicket(i);
+         if(t == 0 || OrderGetString(ORDER_SYMBOL) != _Symbol)
+            continue;
+         ENUM_ORDER_TYPE type = (ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE);
+         bool isBuy  = (type == ORDER_TYPE_BUY_LIMIT  || type == ORDER_TYPE_BUY_STOP  || type == ORDER_TYPE_BUY_STOP_LIMIT);
+         bool isSell = (type == ORDER_TYPE_SELL_LIMIT || type == ORDER_TYPE_SELL_STOP || type == ORDER_TYPE_SELL_STOP_LIMIT);
+         if(!isBuy && !isSell)
+            continue;
+
+         double price = OrderGetDouble(ORDER_PRICE_OPEN);
+         double entry = (type == ORDER_TYPE_BUY_STOP_LIMIT || type == ORDER_TYPE_SELL_STOP_LIMIT)
+                        ? OrderGetDouble(ORDER_PRICE_STOPLIMIT) : price;
+         double vol   = OrderGetDouble(ORDER_VOLUME_CURRENT);
+         double sl    = OrderGetDouble(ORDER_SL);
+         double tp    = OrderGetDouble(ORDER_TP);
+         ENUM_ORDER_TYPE ot = isBuy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+
+         double pTP = 0, pSL = 0;
+         bool   hasTP = (tp > 0 && OrderCalcProfit(ot, _Symbol, vol, entry, tp, pTP));
+         bool   hasSL = (sl > 0 && OrderCalcProfit(ot, _Symbol, vol, entry, sl, pSL));
+
+         int k = ArraySize(ordTickets);
+         ArrayResize(ordTickets, k + 1);
+         ordTickets[k] = t;
+
+         if(ShowPLLine)
+           {
+            string head = "pending";
+            if(ShowLinePrice)
+              {
+               head = PendingName(type) + " " + PriceText(price);
+               if(type == ORDER_TYPE_BUY_STOP_LIMIT || type == ORDER_TYPE_SELL_STOP_LIMIT)
+                  head += " -> " + PriceText(entry);   // stop limit: harga picu -> harga limit
+              }
+            LineLabelAdd(PFX_ORD + IntegerToString((long)t), price, head + " | " + RiskText(hasSL, pSL, hasTP, pTP),
+                         clrKhaki);
+           }
+         if(ShowSLTPLine)
+            DrawLevelLabels(t, hasSL, sl, pSL, hasTP, tp, pTP, slTickets, tpTickets);
+        }
+   if(ShowPLLine)
+      CleanupLabels(PFX_ORD, ordTickets);
+   else
+      ObjectsDeleteAll(0, PFX_ORD);   // ShowPLLine mati -> label pending dihapus
+   CleanupLabels(PFX_SL, slTickets);
+   CleanupLabels(PFX_TP, tpTickets);
+
+//--- kartu info kanan atas
+   CardReset();
+
+   // rem harian aktif: spanduk merah paling atas
+   if(Guard_Enable && g_locked)
+     {
+      CardBanner("REM HARIAN AKTIF - " + (Guard_Block ? "ENTRY DIKUNCI" : "STOP TRADING"), PL_ColorDn);
+      CardBanner(LockReason() + " | buka lagi " + LocalHHMM(g_lockDay + 86400), PL_ColorDn);
+     }
+   // rugi floating lewat batas: spanduk oranye, hanya peringatan
+   else if(Guard_Enable && g_warnLoss)
+     {
+      CardBanner("PERINGATAN: RUGI HARI INI LEWAT BATAS", clrOrange);
+      CardBanner("rugi " + Signed(DayPctWithFloating(), 2) + "% / batas -" + DoubleToString(Guard_MaxLossPct, 1) +
+                 "% | belum dikunci", clrOrange);
+     }
+
+   // akun: balance, equity (+ floating saat ada posisi), posisi simbol ini
+   if(ShowPL)
+     {
+      double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+      double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
+      CardHeader("AKUN");
+      CardRow("Balance", Amount(bal), Card_TextColor);
+      if(PositionsTotal() > 0)
+         CardRow("Equity", Amount(eq) + " (" + Money(eq - bal) + ")", PLColor(eq - bal));
+      else
+         CardRow("Equity", Amount(eq), Card_TextColor);
+      if(n > 0)
+        {
+         CardRow("Posisi", StringFormat("%d posisi | %.2f lot", n, totVol), Card_TextColor);
+         CardRow("Ke TP", allTP ? Money(totTP) : "-", allTP ? PLColor(totTP) : Card_TextColor);
+         CardRow("Ke SL", allSL ? Money(totSL) : "-", allSL ? PLColor(totSL) : Card_TextColor);
+        }
+     }
+
+   // hari ini
+   bool showLimit = (Guard_Enable && !g_locked && Guard_MaxLossPct > 0);
+   if(ShowToday || showLimit)
+     {
+      CardHeader("HARI INI");
+      if(ShowToday)
+        {
+         string txt = Money(g_todayPL) + " (" + Signed(g_todayPct, 2) + "%";
+         if(DailyTargetPct > 0)
+           {
+            int td = (MathAbs(DailyTargetPct - MathRound(DailyTargetPct)) < 1e-9) ? 0 : 1;
+            txt += " / " + DoubleToString(DailyTargetPct, td) + "%";
+           }
+         txt += ")";
+         color clr = PLColor(g_todayPL);
+         if(DailyTargetPct > 0 && g_todayPct >= DailyTargetPct)
+           {
+            clr = clrGold;
+            txt += " TERCAPAI";
+           }
+         CardRow("P/L", txt, clr);
+         if(IDR_Rate > 0 && AccountInfoString(ACCOUNT_CURRENCY) == "USD")
+            CardRow("P/L (Rp)", Rupiah(g_todayPL), clr);
+         CardRow("Trade", IntegerToString(g_todayTrades), Card_TextColor);
+        }
+      if(showLimit)
+        {
+         double base  = AccountInfoDouble(ACCOUNT_BALANCE) - g_todayPL;
+         double limit = base * Guard_MaxLossPct / 100.0;
+         double left  = limit + g_todayPL + FloatingScope();   // sisa jatah rugi hari ini
+         color  clr   = (left < limit * 0.3) ? clrOrange : Card_TextColor;
+         CardRow("Batas rugi", "-" + DoubleToString(Guard_MaxLossPct, 1) + "% (" + Money(-limit) +
+                 ") | sisa $" + DoubleToString(MathMax(left, 0), 2), clr);
+        }
+     }
+
+   // pasar
+   if(ShowSpreadCandle || ShowSessions || ShowNews)
+     {
+      CardHeader("PASAR");
+      if(ShowSpreadCandle)
+        {
+         double spr  = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID);
+         bool   wide = (spr >= Spread_Warn);
+         CardRow("Spread", (wide ? "LEBAR $" : "$") + DoubleToString(spr, 2), wide ? PL_ColorDn : Card_TextColor);
+         CardRow("Candle", CandleText(), Card_TextColor);
+        }
+      if(ShowSessions)
+        {
+         string txt = "", nxt = "";
+         color  clr = clrSilver, nclr = clrSilver;
+         SessionLines(txt, clr, nxt, nclr);
+         CardRow("Sesi", AfterPrefix(txt, "Sesi "), Neutral(clr));
+         if(nxt != "")
+            CardRow("Berikutnya", AfterPrefix(nxt, "Berikutnya "), Neutral(nclr));
+        }
+      if(ShowNews)
+        {
+         color  clr = clrSilver;
+         string txt = NewsText(clr);
+         if(StringFind(txt, "BERITA RILIS: ") == 0)
+            txt = "RILIS " + StringSubstr(txt, 14);
+         else if(StringFind(txt, "Berita: ") == 0)
+            txt = StringSubstr(txt, 8);
+         else if(StringFind(txt, "Berita " + News_Currency + ": ") == 0)
+            txt = "tidak ada " + News_Currency + " high-impact s/d 3 hari";
+         else
+            txt = AfterPrefix(txt, "Berita ");
+         CardRow("Berita", txt, Neutral(clr));
+        }
+     }
+
+   int bottom = CardDraw();
+   DrawCloseButton(bottom + 6);
+   LineLabelsDraw(chartH);   // terakhir: zona kartu & tombol sudah diketahui
+   ChartRedraw(0);
+  }
+
+//====================================================================
+//  TOMBOL CLOSE ALL
+//====================================================================
+bool InScope(const string sym)
+  {
+   return(CloseAll_AllSymbols || sym == _Symbol);
+  }
+
+void CountScope(int &nPos, int &nOrd, double &pl)
+  {
+   nPos = 0;
+   nOrd = 0;
+   pl   = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || !InScope(PositionGetString(POSITION_SYMBOL)))
+         continue;
+      nPos++;
+      pl += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+     }
+   if(CloseAll_Pending)
+      for(int i = OrdersTotal() - 1; i >= 0; i--)
+        {
+         ulong t = OrderGetTicket(i);
+         if(t == 0 || !InScope(OrderGetString(ORDER_SYMBOL)))
+            continue;
+         nOrd++;
+        }
+  }
+
+void DrawCloseButton(const int y)
+  {
+   int    nPos, nOrd;
+   double pl;
+   CountScope(nPos, nOrd, pl);
+   if(!ShowCloseAll || (nPos == 0 && nOrd == 0))
+     {
+      ObjectDelete(0, BTN_CLOSE);   // tidak ada yang bisa ditutup -> tombol disembunyikan
+      g_btnTop = 0;
+      g_btnBot = 0;
+      return;
+     }
+
+   int dpi = TerminalInfoInteger(TERMINAL_SCREEN_DPI);
+   if(dpi <= 0)
+      dpi = 96;
+   double sc = dpi / 96.0;
+   int    w  = (int)MathRound(120 * sc);
+   int    h  = (int)MathRound(24 * sc);
+
+   if(ObjectFind(0, BTN_CLOSE) < 0)
+     {
+      ObjectCreate(0, BTN_CLOSE, OBJ_BUTTON, 0, 0, 0);
+      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
+      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_BGCOLOR, clrFireBrick);
+      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_COLOR, clrWhite);
+      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_BORDER_COLOR, clrMaroon);
+      ObjectSetString(0, BTN_CLOSE, OBJPROP_FONT, "Arial Bold");
+      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_FONTSIZE, 9);
+      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_STATE, false);
+     }
+   ObjectSetInteger(0, BTN_CLOSE, OBJPROP_ZORDER, 100);         // klik selalu jatuh ke tombol walau ada label di atasnya
+   ObjectSetInteger(0, BTN_CLOSE, OBJPROP_XDISTANCE, w + 10);   // pojok kanan: jarak diukur ke sisi kiri tombol
+   ObjectSetInteger(0, BTN_CLOSE, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, BTN_CLOSE, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, BTN_CLOSE, OBJPROP_YSIZE, h);
+   ObjectSetString(0, BTN_CLOSE, OBJPROP_TEXT, StringFormat("CLOSE ALL (%d)", nPos + nOrd));
+
+   // catat zona tombol supaya label garis harga tidak menimpanya
+   g_btnTop  = y;
+   g_btnBot  = y + h;
+   g_btnLeft = w + 10;
+  }
+
+// CLOSE ALL TIDAK PERNAH dihalangi rem harian: menutup posisi selalu boleh, yang dikunci hanya entry baru
+void CloseAllClicked()
+  {
+   if(!TradeAllowed())
+     {
+      Alert("CLOSE ALL butuh tombol Algo Trading menyala + 'Allow Algo Trading' di properti EA.");
+      return;
+     }
+
+   int    nPos, nOrd;
+   double pl;
+   CountScope(nPos, nOrd, pl);
+   PrintFormat("CLOSE ALL diklik: %d posisi, %d pending.", nPos, nOrd);
+   if(nPos == 0 && nOrd == 0)
+      return;
+
+   if(CloseAll_Confirm)
+     {
+      string scope = CloseAll_AllSymbols ? "semua simbol" : _Symbol;
+      string q = StringFormat("Tutup %d posisi %s (floating %s)", nPos, scope, Money(pl));
+      if(nOrd > 0)
+         q += StringFormat(" dan hapus %d pending order", nOrd);
+      q += "?";
+      if(MessageBox(q, "CLOSE ALL", MB_YESNO | MB_ICONWARNING) != IDYES)
+        {
+         Print("CLOSE ALL dibatalkan.");
+         return;
+        }
+     }
+
+   int closed = 0, failed = 0;
+   for(int pass = 0; pass < 2; pass++)   // 2 putaran: ulangi yang gagal (requote dsb.)
+     {
+      failed = 0;
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+        {
+         ulong t = PositionGetTicket(i);
+         if(t == 0 || !InScope(PositionGetString(POSITION_SYMBOL)))
+            continue;
+         if(trade.PositionClose(t))
+            closed++;
+         else
+           {
+            failed++;
+            PrintFormat("CLOSE ALL gagal tutup #%I64u: %u %s", t,
+                        trade.ResultRetcode(), trade.ResultRetcodeDescription());
+           }
+        }
+      if(failed == 0)
+         break;
+     }
+
+   int deleted = 0;
+   if(CloseAll_Pending)
+      for(int i = OrdersTotal() - 1; i >= 0; i--)
+        {
+         ulong t = OrderGetTicket(i);
+         if(t == 0 || !InScope(OrderGetString(ORDER_SYMBOL)))
+            continue;
+         if(trade.OrderDelete(t))
+            deleted++;
+         else
+            PrintFormat("CLOSE ALL gagal hapus order #%I64u: %u %s", t,
+                        trade.ResultRetcode(), trade.ResultRetcodeDescription());
+        }
+
+   PrintFormat("CLOSE ALL selesai: %d posisi ditutup, %d pending dihapus, %d gagal.", closed, deleted, failed);
+   if(failed > 0)
+      Alert(StringFormat("CLOSE ALL: %d posisi GAGAL ditutup - cek tab Experts.", failed));
+  }
+
+//====================================================================
+//  GESER CHART BEBAS (ATAS-BAWAH)
+//  MT5 sendiri tetap menggeser kiri-kanan; EA menambah gerak atas-bawah
+//  dengan mengunci skala lalu menggeser batas atas & bawahnya.
+//====================================================================
+// true kalau titik y dekat garis posisi / pending / SL / TP simbol ini
+bool NearTradeLevel(const int y)
+  {
+   double   lv[];
+   datetime tm = iTime(_Symbol, _Period, 0);
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol)
+         continue;
+      int n = ArraySize(lv);
+      ArrayResize(lv, n + 3);
+      lv[n]     = PositionGetDouble(POSITION_PRICE_OPEN);
+      lv[n + 1] = PositionGetDouble(POSITION_SL);
+      lv[n + 2] = PositionGetDouble(POSITION_TP);
+     }
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong t = OrderGetTicket(i);
+      if(t == 0 || OrderGetString(ORDER_SYMBOL) != _Symbol)
+         continue;
+      int n = ArraySize(lv);
+      ArrayResize(lv, n + 3);
+      lv[n]     = OrderGetDouble(ORDER_PRICE_OPEN);
+      lv[n + 1] = OrderGetDouble(ORDER_SL);
+      lv[n + 2] = OrderGetDouble(ORDER_TP);
+     }
+   for(int i = 0; i < ArraySize(lv); i++)
+     {
+      if(lv[i] <= 0)
+         continue;
+      int x = 0, yy = 0;
+      if(ChartTimePriceToXY(0, 0, tm, lv[i], x, yy) && MathAbs(yy - y) <= 8)
+         return(true);
+     }
+   return(false);
+  }
+
+void HandlePan(const int x, const int y, const string sparam)
+  {
+   uint flags = (uint)StringToInteger(sparam);
+   bool left  = (flags & 1) != 0;
+   bool shift = (flags & 4) != 0;
+   bool ctrl  = (flags & 8) != 0;
+
+   if(!left)
+     {
+      g_panActive = false;   // tombol mouse dilepas
+      return;
+     }
+
+   int h = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
+   if(!g_panActive)
+     {
+      bool keyOK = (PanMode == PAN_FREE) || (PanMode == PAN_SHIFT && shift) || (PanMode == PAN_CTRL && ctrl);
+      int  w     = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS, 0);
+      if(!keyOK || x < 0 || x > w || y < 0 || y > h)
+         return;
+      if(PanMode == PAN_FREE && NearTradeLevel(y))
+         return;   // sedang menggeser garis SL/TP/order -> jangan ikut geser chart
+      g_panActive = true;
+      g_panLastY  = y;
+      return;
+     }
+
+   int dy = y - g_panLastY;
+   if(dy == 0)
+      return;
+   g_panLastY = y;
+
+   double mx = ChartGetDouble(0, CHART_PRICE_MAX, 0);
+   double mn = ChartGetDouble(0, CHART_PRICE_MIN, 0);
+   if(h <= 0 || mx <= mn)
+      return;
+   double shiftP = dy * (mx - mn) / h;   // mouse turun -> isi chart ikut turun
+   ChartSetInteger(0, CHART_SCALEFIX, true);
+   ChartSetDouble(0, CHART_FIXED_MAX, mx + shiftP);
+   ChartSetDouble(0, CHART_FIXED_MIN, mn + shiftP);
+   ChartRedraw(0);
+  }
+
+//====================================================================
+//  EVENT HANDLER
+//====================================================================
+int OnInit()
+  {
+   trade.LogLevel(LOG_LEVEL_ERRORS);
+   trade.SetTypeFillingBySymbol(_Symbol);
+   trade.SetDeviationInPoints(CloseAll_Deviation);
+   EventSetTimer(1);   // cek order/posisi tiap 1 detik
+   if(PanMode != PAN_OFF)
+      ChartSetInteger(0, CHART_EVENT_MOUSE_MOVE, true);   // perlu untuk geser chart atas-bawah
+   PrintFormat("TPSL_Sound v2.50 aktif untuk %s.", _Symbol);
+   ApplyAutoSLTP();
+   RecalcToday();
+   LoadLock();
+   if(ShowNews)
+      RefreshNews();
+   UpdatePL();
+   return(INIT_SUCCEEDED);
+  }
+
+void OnDeinit(const int reason)
+  {
+   EventKillTimer();
+   ObjectsDeleteAll(0, PFX);
+   ChartRedraw(0);
+  }
+
+void OnTick()
+  {
+   ManageBETS();
+   UpdatePL();
+  }
+
+void OnTimer()
+  {
+   ApplyAutoSLTP();
+   ManageBETS();
+   if(g_todayDirty || TimeLocal() - g_todayCalcAt >= 5)
+      RecalcToday();
+   CheckGuard();
+   if(ShowNews && (TimeLocal() - g_newsFetchedAt >= 300 ||
+                   (g_newsTime > 0 && TimeTradeServer() - g_newsTime > 300)))
+      RefreshNews();
+   CheckNewsAlert();
+   UpdatePL();
+  }
+
+void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+  {
+   if(id == CHARTEVENT_MOUSE_MOVE && PanMode != PAN_OFF)
+     {
+      HandlePan((int)lparam, (int)dparam, sparam);
+      return;
+     }
+
+   if(id == CHARTEVENT_CHART_CHANGE)   // chart di-scroll / zoom / resize
+     {
+      if(GetTickCount() - g_lastChartUpd >= 30)   // cukup ~30x per detik saat chart digeser
+        {
+         g_lastChartUpd = GetTickCount();
+         UpdatePL();
+        }
+     }
+
+   if(id == CHARTEVENT_OBJECT_CLICK && sparam == BTN_CLOSE)
+     {
+      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_STATE, false);   // kembalikan tombol ke posisi tidak tertekan
+      ChartRedraw(0);
+      CloseAllClicked();
+      UpdatePL();
+     }
+  }
+
+void OnTradeTransaction(const MqlTradeTransaction &trans,
+                        const MqlTradeRequest &request,
+                        const MqlTradeResult &result)
+  {
+   if(trans.type == TRADE_TRANSACTION_DEAL_ADD)
+      g_todayDirty = true;   // ada deal baru -> P/L hari ini dihitung ulang
+
+   // TP/SL posisi digeser (perubahan posisi tanpa deal)
+   if(trans.type == TRADE_TRANSACTION_POSITION)
+     {
+      if(SoundOnModify && GetTickCount() > g_selfModUntil)   // perubahan oleh breakeven/trailing EA -> diam
+        {
+         int d = (int)SymbolInfoInteger(trans.symbol, SYMBOL_DIGITS);
+         PrintFormat("%s TP/SL diubah | SL %s | TP %s", trans.symbol,
+                     DoubleToString(trans.price_sl, d), DoubleToString(trans.price_tp, d));
+         PlaySound(SoundModify);
+        }
+      return;
+     }
+
+   // Selain itu, hanya peduli saat ada deal baru masuk ke history
+   if(trans.type != TRADE_TRANSACTION_DEAL_ADD)
+      return;
+
+   ulong deal = trans.deal;
+   if(deal == 0 || !HistoryDealSelect(deal))
+      return;
+
+   // Hanya deal penutupan posisi
+   long entry = HistoryDealGetInteger(deal, DEAL_ENTRY);
+   if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY && entry != DEAL_ENTRY_INOUT)
+      return;
+
+   // Penyebab penutupan
+   long   reason = HistoryDealGetInteger(deal, DEAL_REASON);
+   string tag, snd;
+   if(reason == DEAL_REASON_TP)      { tag = "TP";       snd = SoundTP; }
+   else if(reason == DEAL_REASON_SL) { tag = "SL";       snd = SoundSL; }
+   else if(reason == DEAL_REASON_SO) { tag = "STOP OUT"; snd = SoundSL; }
+   else
+      return;   // ditutup manual / oleh EA -> diam
+
+   string sym    = HistoryDealGetString(deal, DEAL_SYMBOL);
+   double vol    = HistoryDealGetDouble(deal, DEAL_VOLUME);
+   double price  = HistoryDealGetDouble(deal, DEAL_PRICE);
+   double pl     = HistoryDealGetDouble(deal, DEAL_PROFIT)
+                 + HistoryDealGetDouble(deal, DEAL_SWAP)
+                 + HistoryDealGetDouble(deal, DEAL_COMMISSION);
+   int    digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+
+   string msg = StringFormat("%s kena %s | %.2f lot @ %s | P/L %.2f %s",
+                             sym, tag, vol, DoubleToString(price, digits),
+                             pl, AccountInfoString(ACCOUNT_CURRENCY));
+   Print(msg);
+
+   // Alert dulu, baru PlaySound -> suara TP/SL kita yang terdengar, bukan alert.wav
+   if(ShowAlert)
+      Alert(msg);
+   PlaySound(snd);
+
+   if(SendPush)
+      SendNotification(msg);
+  }
+//+------------------------------------------------------------------+
