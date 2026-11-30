@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| TPSL_Sound.mq5  v3.21  (TAN_CUSTOM_CHART)                         |
+//| TPSL_Sound.mq5  v3.22  (TAN_CUSTOM_CHART)                         |
 //| - Geser chart bebas atas-bawah (Shift + drag, bisa diatur)        |
 //| - Suara saat posisi kena TP / SL / Stop Out                       |
 //| - Suara saat TP/SL posisi digeser                                 |
@@ -20,6 +20,7 @@
 //| - Tombol PARTIAL: tutup sebagian, isian persen atau lot (v3.10)   |
 //| - Tombol HISTORY: panel trade tutup hari ini, kanan kartu (v3.20) |
 //| - Fix: compile error nama variabel ganda di SET BE (v3.21)        |
+//| - Auto BE sekali per posisi; SL boleh dilonggarkan manual (v3.22) |
 //| - Untung/rugi di garis SL & TP kalau tersentuh                    |
 //| - P/L hari ini + progres target harian                            |
 //| - Rem harian: kunci entry baru saat batas rugi / target tercapai  |
@@ -29,7 +30,7 @@
 //| Pasang di SATU chart saja, yaitu chart simbol yang ditradingkan.  |
 //+------------------------------------------------------------------+
 #property copyright   "Tan"
-#property version     "3.21"
+#property version     "3.22"
 #property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, Set BE, Partial, info P/L & risk, history hari ini, rem harian, berita, Close All, Update EA."
 
 #include <Trade\Trade.mqh>
@@ -122,7 +123,7 @@ input bool   History_Default     = false;   // Status awal panel history (bisa d
 input int    History_Rows        = 10;      // Jumlah baris trade maksimal di panel (1..50, terbaru di atas)
 
 input group "Auto Breakeven + Trailing (hanya simbol chart ini)"
-input bool   BE_Enable     = true;          // Aktifkan auto breakeven
+input bool   BE_Enable     = true;          // Aktifkan auto breakeven (sekali per posisi; sesudahnya SL boleh digeser manual)
 input double BE_Trigger    = 1.5;           // Pindah SL ke entry saat harga sudah untung >= ini ($1.5)
 input double BE_Buffer     = 0.10;          // SL = entry + buffer, untuk menutup komisi ($0.10)
 input bool   ShowBEBtn     = true;          // Tombol SET BE: SL ke titik impas sekarang (gabungan kalau >1 posisi searah)
@@ -170,6 +171,7 @@ bool     g_tsOn         = true;  // trailing stop aktif (awal dari TS_Enable, di
 bool     g_partPct      = true;  // PARTIAL: true = persen tiap posisi, false = total lot
 double   g_partVal      = 50;    // PARTIAL: persen (1..100) atau lot
 uint     g_pendingBEAt  = 0;     // GetTickCount(): SET BE otomatis setelah PARTIAL mulai saat ini (0 = tidak ada)
+datetime g_beCleanAt    = 0;     // TimeLocal() terakhir membersihkan tanda BE posisi yang sudah tutup
 bool     g_histOn       = false; // panel history tampil (awal dari History_Default, diubah lewat tombol HISTORY)
 bool     g_histDirty    = true;  // data panel history perlu dihitung ulang (ada deal baru)
 datetime g_histCalcAt   = 0;     // TimeLocal() saat data history terakhir dihitung
@@ -445,7 +447,45 @@ void ApplyAutoSLTP()
 
 //====================================================================
 //  AUTO BREAKEVEN + TRAILING
+//  Auto BE hanya SEKALI per posisi: begitu SL pernah sampai titik impas
+//  (otomatis, oleh trailing, atau lewat tombol SET BE) posisi ditandai dan BE
+//  tidak dipaksakan lagi -> sesudahnya SL boleh dilonggarkan manual. Tanda
+//  disimpan di Global Variable per tiket (bertahan saat EA di-reload) dan
+//  dibersihkan setelah posisinya tutup. Trailing (kalau ON) tetap mengetatkan.
 //====================================================================
+string BEDoneGV(const ulong t)
+  {
+   return("TPSL_BED_" + IntegerToString((long)t));
+  }
+
+bool BEDone(const ulong t)
+  {
+   return(GlobalVariableCheck(BEDoneGV(t)));
+  }
+
+void MarkBEDone(const ulong t)
+  {
+   GlobalVariableSet(BEDoneGV(t), (double)TimeCurrent());   // nilai = waktu ditandai
+  }
+
+// hapus tanda BE milik posisi yang sudah tutup (dipanggil tiap menit dari OnTimer)
+void CleanBEDone()
+  {
+   if(!TerminalInfoInteger(TERMINAL_CONNECTED))
+      return;   // daftar posisi belum tentu lengkap
+   for(int i = GlobalVariablesTotal() - 1; i >= 0; i--)
+     {
+      string name = GlobalVariableName(i);
+      if(StringFind(name, "TPSL_BED_") != 0)
+         continue;
+      ulong t = (ulong)StringToInteger(StringSubstr(name, 9));
+      if(PositionSelectByTicket(t))
+         continue;   // posisi masih ada
+      if(TimeCurrent() - (datetime)GlobalVariableGet(name) > 600)   // jaga-jaga: baru dihapus 10 menit setelah ditandai
+         GlobalVariableDel(name);
+     }
+  }
+
 void ManageBETS()
   {
    if(!BE_Enable && !g_tsOn)
@@ -480,8 +520,9 @@ void ManageBETS()
 
       double target = 0;       // SL yang diinginkan (0 = belum ada)
       bool   isBE   = false;
+      bool   beHit  = (BE_Enable && gain >= BE_Trigger);   // syarat auto BE terpenuhi
 
-      if(BE_Enable && gain >= BE_Trigger)
+      if(beHit && !BEDone(t))   // sudah pernah BE -> tidak dipaksa lagi (SL boleh dilonggarkan manual)
         {
          target = isBuy ? entry + BE_Buffer : entry - BE_Buffer;
          isBE   = true;
@@ -509,11 +550,17 @@ void ManageBETS()
       double step    = isBE ? point : MathMax(TS_Step, point);
       bool   improve = (sl == 0.0) || (isBuy ? target >= sl + step : target <= sl - step);
       if(!improve)
+        {
+         if(beHit)
+            MarkBEDone(t);   // SL sudah di / melewati titik impas -> BE dianggap tercapai
          continue;
+        }
 
       g_selfModUntil = GetTickCount() + 2000;   // supaya suara "TP/SL digeser" tidak bunyi
       if(trade.PositionModify(t, target, tp))
         {
+         if(beHit)
+            MarkBEDone(t);   // BE atau trailing (yang pasti melewati titik impas) sudah terpasang
          PrintFormat("%s #%I64u: SL -> %s (untung %s)", isBE ? "Breakeven" : "Trailing", t,
                      DoubleToString(target, digits), DoubleToString(gain, digits));
          if(isBE && BE_Sound != "")
@@ -2731,10 +2778,14 @@ bool SetBE(const bool confirm)
       if(cur != 0.0 && (d == 0 ? cur >= slNew[d] : cur <= slNew[d]))
         {
          kept++;   // SL sudah lebih ketat dari titik impas -> biarkan
+         MarkBEDone(t);
          continue;
         }
       if(trade.PositionModify(t, slNew[d], tp))
+        {
          moved++;
+         MarkBEDone(t);   // auto BE tidak memaksa lagi -> SL boleh digeser manual sesudahnya
+        }
       else
         {
          failed++;
@@ -3168,7 +3219,7 @@ int OnInit()
    TrailInit();
    PartialInit();
    HistInit();
-   PrintFormat("TPSL_Sound v3.21 aktif untuk %s. Trailing stop %s. PARTIAL %s. History %s.", _Symbol,
+   PrintFormat("TPSL_Sound v3.22 aktif untuk %s. Trailing stop %s. PARTIAL %s. History %s.", _Symbol,
                g_tsOn ? "ON" : "OFF", PartialText(), g_histOn ? "ON" : "OFF");
    ApplyAutoSLTP();
    RecalcToday();
@@ -3209,6 +3260,11 @@ void OnTimer()
       g_pendingBEAt = 0;
       if(SymbolPositions() > 0)
          SetBE(false);
+     }
+   if(TimeLocal() - g_beCleanAt >= 60)   // tiap menit: buang tanda BE posisi yang sudah tutup
+     {
+      g_beCleanAt = TimeLocal();
+      CleanBEDone();
      }
    ApplyAutoSLTP();
    ManageBETS();

@@ -67,3 +67,4 @@ Ada di header `TPSL_Sound.mq5`, mulai v2.40:
 - **v3.10**: tombol PARTIAL dengan kotak isian persen atau lot, dan SET BE otomatis untuk sisa posisi. Tombol kini dua baris: aksi posisi di atas, pengaturan di bawah.
 - **v3.20**: tombol HISTORY untuk menampilkan panel history trade yang sudah ditutup hari ini. Panelnya terpisah dari kartu info, di sebelah kanan kartu. Label garis harga tidak menimpa panel ini.
 - **v3.21**: perbaikan compile error `variable already defined` (parameter `ask` di `SetBE` bentrok dengan variabel harga Ask). Bug ini muncul sejak v3.10 dan membuat v3.10–v3.20 gagal compile.
+- **v3.22**: auto breakeven hanya **sekali per posisi**. Setelah SL pernah sampai titik impas (otomatis, oleh trailing, atau lewat SET BE), EA tidak memaksanya lagi, jadi SL boleh dilonggarkan manual. Sebelumnya, selama untung ≥ `BE_Trigger`, SL yang digeser manual ke luar titik impas dikembalikan ke BE dalam 1 detik. Trailing yang ON tetap mengetatkan SL.
