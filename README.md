@@ -22,12 +22,20 @@ Kalau sebelumnya EA dipasang dari `MQL5\Experts\TPSL_Sound.ex5` (di luar folder 
 
 ## Tombol di chart
 
-Kartu info ada di pojok kiri bawah chart, dan baris tombol ada tepat di atasnya. Urutan tombol dari kiri ke kanan ada di tabel di bawah. Posisinya tetap: CLOSE ALL paling kanan, jadi muncul atau hilangnya tidak menggeser tombol lain.
+Kartu info ada di pojok kiri bawah chart, dan di atasnya ada dua baris tombol:
+
+```
+[ PARTIAL ][ 50% ] [ SET BE ] [ CLOSE ALL (n) ]   <- aksi posisi, hanya muncul kalau ada posisi
+[ UPDATE EA ] [ TRAIL: ON ]                        <- selalu ada, tepat di atas kartu
+```
+
+Posisi setiap tombol tetap, jadi muncul atau hilangnya tombol posisi tidak menggeser tombol lain.
 
 | Tombol | Fungsi |
 |---|---|
 | **UPDATE EA** | Menjalankan `update.bat` (pull lalu compile) setelah konfirmasi. Butuh **Allow DLL imports**. |
 | **TRAIL: ON / OFF** | Menyalakan atau mematikan trailing stop tanpa membuka properti EA. Hijau = ON. Saat dimatikan, SL yang sudah digeser tetap di tempatnya, hanya berhenti ikut harga. Auto breakeven tidak terpengaruh. Statusnya tetap saat EA di-update, ganti timeframe, atau MT5 restart. Status kembali ke input `TS_Enable` kalau input EA diubah atau EA dilepas lalu dipasang lagi. |
+| **PARTIAL** + kotak isian | Menutup sebagian posisi. Isi kotaknya dengan `50%` untuk menutup 50% dari **setiap** posisi, atau `0.05` untuk menutup **total** 0,05 lot mulai dari posisi yang paling untung. Koma juga boleh. Ketik lalu tekan Enter; isian yang tidak valid kembali ke nilai sebelumnya. Volume dibulatkan ke bawah ke step lot, dan posisi yang terlalu kecil untuk dibagi dilewati. Ada konfirmasi berisi rincian per posisi dan perkiraan P/L yang dikunci. Kalau `Partial_ThenBE` ON (default), sisa posisi langsung di-SET BE. Nilai isian tetap tersimpan seperti TRAIL. Nilai awal diatur lewat input `Partial_Default`. |
 | **SET BE** | Menggeser SL **sekarang** ke titik impas, tanpa menunggu untung ≥ `BE_Trigger`. Dihitung per arah (BUY / SELL). Untuk 1 posisi, SL ditaruh di harga entry ditambah swap dan komisi masuk, lalu ditambah `BE_Buffer`. Untuk lebih dari 1 posisi searah, SL ditaruh di **titik impas gabungan**: harga di mana total P/L semua posisi itu = 0, jadi rugi posisi yang minus ikut ditanggung posisi yang plus. Semua posisi arah itu diberi SL yang sama. Ada konfirmasi yang menampilkan harganya. SL yang sudah lebih ketat tidak diubah. Kalau harga belum melewati titik impas, tombol menampilkan harga yang harus dicapai dulu. Hanya muncul kalau ada posisi. |
 | **CLOSE ALL (n)** | Menutup semua posisi (dan pending kalau diatur) dengan konfirmasi. Hanya muncul kalau ada yang bisa ditutup. |
 
@@ -55,3 +63,4 @@ Ada di header `TPSL_Sound.mq5`, mulai v2.40:
 - **v2.90**: kartu info pindah ke pojok kiri bawah, dan baris tombol pindah ke atas kartu.
 - **v2.91**: perbaikan teks kartu yang hilang tertutup latar setelah reload. Objek EA tidak lagi ikut tersimpan di template reload, dan objek sisa template dibuang saat EA mulai.
 - **v3.00**: tombol SET BE untuk SL impas instan, dengan titik impas gabungan kalau lebih dari 1 posisi searah.
+- **v3.10**: tombol PARTIAL dengan kotak isian persen atau lot, dan SET BE otomatis untuk sisa posisi. Tombol kini dua baris: aksi posisi di atas, pengaturan di bawah.

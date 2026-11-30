@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| TPSL_Sound.mq5  v3.00  (TAN_CUSTOM_CHART)                         |
+//| TPSL_Sound.mq5  v3.10  (TAN_CUSTOM_CHART)                         |
 //| - Geser chart bebas atas-bawah (Shift + drag, bisa diatur)        |
 //| - Suara saat posisi kena TP / SL / Stop Out                       |
 //| - Suara saat TP/SL posisi digeser                                 |
@@ -17,6 +17,7 @@
 //| - Kartu info di kiri bawah, baris tombol di atasnya (v2.90)       |
 //| - Fix: teks kartu tertutup latar setelah reload (v2.91)           |
 //| - Tombol SET BE: SL ke titik impas, gabungan kalau >1 (v3.00)     |
+//| - Tombol PARTIAL: tutup sebagian, isian persen atau lot (v3.10)   |
 //| - Untung/rugi di garis SL & TP kalau tersentuh                    |
 //| - P/L hari ini + progres target harian                            |
 //| - Rem harian: kunci entry baru saat batas rugi / target tercapai  |
@@ -26,8 +27,8 @@
 //| Pasang di SATU chart saja, yaitu chart simbol yang ditradingkan.  |
 //+------------------------------------------------------------------+
 #property copyright   "Tan"
-#property version     "3.00"
-#property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, Set BE, info P/L & risk, rem harian, berita, Close All, Update EA."
+#property version     "3.10"
+#property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, Set BE, Partial, info P/L & risk, rem harian, berita, Close All, Update EA."
 
 #include <Trade\Trade.mqh>
 
@@ -108,6 +109,11 @@ input int    CloseAll_Deviation  = 50;      // Slippage maksimum (point; 50 = $0
 input group "Tombol Update EA"
 input bool   ShowUpdateBtn       = true;    // Tombol UPDATE EA: git pull + compile (butuh 'Allow DLL imports')
 
+input group "Tombol Partial"
+input bool   ShowPartialBtn      = true;    // Tombol PARTIAL + kotak isian persen/lot di chart
+input string Partial_Default     = "50%";   // Nilai awal: "50%" = tutup 50% tiap posisi, "0.05" = tutup total 0.05 lot
+input bool   Partial_ThenBE      = true;    // Setelah PARTIAL, sisa posisi langsung SET BE
+
 input group "Auto Breakeven + Trailing (hanya simbol chart ini)"
 input bool   BE_Enable     = true;          // Aktifkan auto breakeven
 input double BE_Trigger    = 1.5;           // Pindah SL ke entry saat harga sudah untung >= ini ($1.5)
@@ -130,6 +136,8 @@ input string BE_Sound      = "news.wav";    // Suara saat breakeven terpasang ("
 #define BTN_UPDATE "TPSLPL_btn_update"
 #define BTN_TRAIL  "TPSLPL_btn_trail"
 #define BTN_BE     "TPSLPL_btn_be"
+#define BTN_PARTIAL  "TPSLPL_btn_partial"
+#define EDIT_PARTIAL "TPSLPL_edit_partial"
 #define RELOAD_MARK "tuai-mt5-ea.reload"     // dibuat update.bat di MQL5\Files setelah compile sukses
 #define RELOAD_TPL  "tuai-mt5-ea-reload"     // template sementara untuk memuat ulang EA
 
@@ -150,6 +158,9 @@ datetime g_dayStart    = 0;      // awal hari (jam server broker)
 uint     g_selfModUntil = 0;     // GetTickCount(): sampai kapan perubahan SL dianggap buatan EA (tanpa bunyi)
 uint     g_betsCooldown = 0;     // jeda setelah gagal geser SL
 bool     g_tsOn         = true;  // trailing stop aktif (awal dari TS_Enable, diubah lewat tombol TRAIL)
+bool     g_partPct      = true;  // PARTIAL: true = persen tiap posisi, false = total lot
+double   g_partVal      = 50;    // PARTIAL: persen (1..100) atau lot
+uint     g_pendingBEAt  = 0;     // GetTickCount(): SET BE otomatis setelah PARTIAL mulai saat ini (0 = tidak ada)
 
 bool     g_locked   = false;     // rem harian aktif
 int      g_lockCode = 0;         // 1 rugi, 2 target, 3 jumlah trade, 4 trade rugi
@@ -1766,9 +1777,41 @@ void DrawButton(const string name, const int x, const int y, const int w, const 
    ObjectSetString(0, name, OBJPROP_TEXT, text);
   }
 
-// baris tombol di ATAS kartu (kiri bawah): [UPDATE EA] [TRAIL ON/OFF] [SET BE] [CLOSE ALL]
-// posisi masing-masing TETAP: SET BE & CLOSE ALL (hanya muncul kalau ada posisi) di kanan,
-// jadi muncul/hilangnya tidak menggeser tombol lain
+// kotak isian PARTIAL. Teks hanya diisi saat dibuat (dan setelah selesai diketik di PartialEdited),
+// posisi hanya diubah kalau berubah -> ketikan tidak tertimpa refresh tiap tick
+void DrawPartialEdit(const int x, const int y, const int w, const int h)
+  {
+   if(ObjectFind(0, EDIT_PARTIAL) < 0)
+     {
+      ObjectCreate(0, EDIT_PARTIAL, OBJ_EDIT, 0, 0, 0);
+      ObjectSetInteger(0, EDIT_PARTIAL, OBJPROP_CORNER, CORNER_LEFT_LOWER);
+      ObjectSetInteger(0, EDIT_PARTIAL, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, EDIT_PARTIAL, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, EDIT_PARTIAL, OBJPROP_READONLY, false);
+      ObjectSetInteger(0, EDIT_PARTIAL, OBJPROP_ALIGN, ALIGN_CENTER);
+      ObjectSetInteger(0, EDIT_PARTIAL, OBJPROP_ZORDER, 100);
+      ObjectSetString(0, EDIT_PARTIAL, OBJPROP_FONT, "Consolas");
+      ObjectSetInteger(0, EDIT_PARTIAL, OBJPROP_FONTSIZE, 9);
+      ObjectSetInteger(0, EDIT_PARTIAL, OBJPROP_BGCOLOR, Card_BgColor);
+      ObjectSetInteger(0, EDIT_PARTIAL, OBJPROP_COLOR, Card_TextColor);
+      ObjectSetInteger(0, EDIT_PARTIAL, OBJPROP_BORDER_COLOR, Card_BorderColor);
+      ObjectSetString(0, EDIT_PARTIAL, OBJPROP_TOOLTIP, "Ketik 50% (persen tiap posisi) atau 0.05 (total lot), lalu Enter");
+      ObjectSetString(0, EDIT_PARTIAL, OBJPROP_TEXT, PartialText());
+     }
+   if(ObjectGetInteger(0, EDIT_PARTIAL, OBJPROP_XDISTANCE) != x)
+      ObjectSetInteger(0, EDIT_PARTIAL, OBJPROP_XDISTANCE, x);
+   if(ObjectGetInteger(0, EDIT_PARTIAL, OBJPROP_YDISTANCE) != y)
+      ObjectSetInteger(0, EDIT_PARTIAL, OBJPROP_YDISTANCE, y);
+   if(ObjectGetInteger(0, EDIT_PARTIAL, OBJPROP_XSIZE) != w)
+      ObjectSetInteger(0, EDIT_PARTIAL, OBJPROP_XSIZE, w);
+   if(ObjectGetInteger(0, EDIT_PARTIAL, OBJPROP_YSIZE) != h)
+      ObjectSetInteger(0, EDIT_PARTIAL, OBJPROP_YSIZE, h);
+  }
+
+// dua baris tombol di ATAS kartu (kiri bawah):
+//   baris atas  : [PARTIAL][50%] [SET BE] [CLOSE ALL]   <- hanya muncul kalau ada posisi
+//   baris bawah : [UPDATE EA] [TRAIL ON/OFF]            <- selalu ada, tepat di atas kartu
+// posisi masing-masing TETAP, jadi muncul/hilangnya tombol posisi tidak menggeser tombol lain
 // base = jarak tepi bawah chart ke sisi atas kartu
 void DrawButtons(const int base)
   {
@@ -1776,15 +1819,41 @@ void DrawButtons(const int base)
    int    h     = (int)MathRound(24 * sc);
    int    wC    = (int)MathRound(120 * sc);
    int    wB    = (int)MathRound(80 * sc);
+   int    wP    = (int)MathRound(80 * sc);
+   int    wE    = (int)MathRound(56 * sc);
    int    wT    = (int)MathRound(95 * sc);
    int    wU    = (int)MathRound(90 * sc);
    int    gap   = (int)MathRound(6 * sc);
+   // baris bawah (pengaturan)
+   int    yA    = base + gap + h;        // jarak tepi bawah chart ke sisi atas tombol
    int    xU    = PANEL_MARGIN;          // UPDATE EA: paling kiri, rata dengan kartu
    int    xT    = xU + wU + gap;         // TRAIL
-   int    xB    = xT + wT + gap;         // SET BE
+   // baris atas (aksi posisi)
+   int    yB    = yA + gap + h;
+   int    xP    = PANEL_MARGIN;          // PARTIAL
+   int    xE    = xP + wP + 2;           // kotak isian, menempel ke PARTIAL
+   int    xB    = xE + wE + gap;         // SET BE
    int    xC    = xB + wB + gap;         // CLOSE ALL: paling kanan
-   int    y     = base + gap + h;        // jarak tepi bawah chart ke sisi atas tombol
    int    right = 0;
+   bool   rowB  = false;
+   int    nSym  = SymbolPositions();
+
+   if(ShowPartialBtn && nSym > 0)
+     {
+      DrawButton(BTN_PARTIAL, xP, yB, wP, h, "PARTIAL", C'150,95,20', clrWhite, C'110,70,15');
+      ObjectSetString(0, BTN_PARTIAL, OBJPROP_TOOLTIP,
+                      "Tutup sebagian posisi sesuai isian di sebelahnya: " + PartialText() +
+                      (g_partPct ? " dari tiap posisi" : " total, mulai dari posisi paling untung"));
+      DrawPartialEdit(xE, yB, wE, h);
+      right = MathMax(right, xE + wE);
+      rowB  = true;
+     }
+   else
+     {
+      ObjectDelete(0, BTN_PARTIAL);
+      ObjectDelete(0, EDIT_PARTIAL);
+     }
+   int y = yB;   // SET BE & CLOSE ALL di baris atas
 
    int    nPos, nOrd;
    double pl;
@@ -1793,6 +1862,7 @@ void DrawButtons(const int base)
      {
       DrawButton(BTN_CLOSE, xC, y, wC, h, StringFormat("CLOSE ALL (%d)", nPos + nOrd), clrFireBrick, clrWhite, clrMaroon);
       right = MathMax(right, xC + wC);
+      rowB  = true;
      }
    else
       ObjectDelete(0, BTN_CLOSE);   // tidak ada yang bisa ditutup -> tombol disembunyikan
@@ -1800,9 +1870,9 @@ void DrawButtons(const int base)
    if(ShowTrailBtn)
      {
       if(g_tsOn)
-         DrawButton(BTN_TRAIL, xT, y, wT, h, "TRAIL: ON", C'0,120,80', clrWhite, C'0,85,55');
+         DrawButton(BTN_TRAIL, xT, yA, wT, h, "TRAIL: ON", C'0,120,80', clrWhite, C'0,85,55');
       else
-         DrawButton(BTN_TRAIL, xT, y, wT, h, "TRAIL: OFF", C'45,52,64', Card_KeyColor, Card_BorderColor);
+         DrawButton(BTN_TRAIL, xT, yA, wT, h, "TRAIL: OFF", C'45,52,64', Card_KeyColor, Card_BorderColor);
       ObjectSetString(0, BTN_TRAIL, OBJPROP_TOOLTIP,
                       StringFormat("Trailing stop %s: mulai saat untung >= %.2f, SL %.2f di belakang harga. Klik untuk %s.",
                                    g_tsOn ? "ON" : "OFF", TS_Start, TS_Distance, g_tsOn ? "mematikan" : "menyalakan"));
@@ -1818,13 +1888,14 @@ void DrawButtons(const int base)
                       "Geser SL ke titik impas sekarang (gabungan kalau >1 posisi searah) + buffer " +
                       DoubleToString(BE_Buffer, 2) + ". SL yang sudah lebih ketat tidak diubah.");
       right = MathMax(right, xB + wB);
+      rowB  = true;
      }
    else
       ObjectDelete(0, BTN_BE);
 
    if(ShowUpdateBtn)
      {
-      DrawButton(BTN_UPDATE, xU, y, wU, h, "UPDATE EA", C'45,52,64', Card_TextColor, Card_BorderColor);
+      DrawButton(BTN_UPDATE, xU, yA, wU, h, "UPDATE EA", C'45,52,64', Card_TextColor, Card_BorderColor);
       right = MathMax(right, xU + wU);
      }
    else
@@ -1832,8 +1903,8 @@ void DrawButtons(const int base)
 
    // catat zona tombol (piksel dari atas chart) supaya label garis harga tidak menimpanya
    int chH    = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
-   g_btnTop   = (right > 0) ? chH - y : 0;
-   g_btnBot   = (right > 0) ? chH - y + h : 0;
+   g_btnTop   = (right > 0) ? chH - (rowB ? yB : yA) : 0;
+   g_btnBot   = (right > 0) ? chH - yA + h : 0;
    g_btnRight = right;
   }
 
@@ -2024,10 +2095,16 @@ bool BasketBE(const bool buy, int &cnt, double &vol, double &be)
 
 void SetBEClicked()
   {
+   SetBE(true);
+  }
+
+// ask = true: tampilkan konfirmasi Yes/No (tombol SET BE); false: langsung pasang (otomatis setelah PARTIAL)
+bool SetBE(const bool ask)
+  {
    if(!TradeAllowed())
      {
       Alert("SET BE butuh tombol Algo Trading menyala + 'Allow Algo Trading' di properti EA.");
-      return;
+      return(false);
      }
 
    int    digits  = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
@@ -2076,19 +2153,27 @@ void SetBEClicked()
      {
       string msg = (nope == "") ? "Tidak ada posisi " + _Symbol + "." : "SL impas belum bisa dipasang:\n\n" + nope;
       Print("SET BE: " + msg);
-      MessageBox(msg, "SET BE", MB_OK | MB_ICONINFORMATION);
-      return;
+      if(ask)
+         MessageBox(msg, "SET BE", MB_OK | MB_ICONINFORMATION);
+      else if(nope != "")
+         Alert("PARTIAL selesai, tapi SL impas untuk sisa posisi belum bisa dipasang (harga belum melewati titik impas). Detail di tab Experts.");
+      return(false);
      }
 
-   string q = "Geser SL ke titik impas:\n\n" + lines;
-   if(nope != "")
-      q += "\nTidak diubah:\n" + nope;
-   q += "\nSL yang sudah lebih ketat dari titik impas tidak diubah. Lanjut?";
-   if(MessageBox(q, "SET BE", MB_YESNO | MB_ICONQUESTION) != IDYES)
+   if(ask)
      {
-      Print("SET BE dibatalkan.");
-      return;
+      string q = "Geser SL ke titik impas:\n\n" + lines;
+      if(nope != "")
+         q += "\nTidak diubah:\n" + nope;
+      q += "\nSL yang sudah lebih ketat dari titik impas tidak diubah. Lanjut?";
+      if(MessageBox(q, "SET BE", MB_YESNO | MB_ICONQUESTION) != IDYES)
+        {
+         Print("SET BE dibatalkan.");
+         return(false);
+        }
      }
+   else if(nope != "")
+      Print("SET BE setelah PARTIAL, sebagian belum bisa:\n" + nope);
 
 //--- pasang
    int moved = 0, kept = 0, failed = 0;
@@ -2121,6 +2206,252 @@ void SetBEClicked()
       PlaySound(BE_Sound);
    if(failed > 0)
       Alert(StringFormat("SET BE: %d posisi GAGAL digeser - cek tab Experts.", failed));
+   return(moved + kept > 0);
+  }
+
+//====================================================================
+//  TOMBOL PARTIAL + kotak isian
+//  Kotak isian menerima persen ("50%") atau lot ("0.05"; koma juga boleh).
+//  - persen : tutup X% dari SETIAP posisi simbol ini
+//  - lot    : tutup total X lot, mulai dari posisi yang paling untung
+//  Dibulatkan ke BAWAH ke step lot. Nilai disimpan di Global Variable (sama
+//  seperti TRAIL). Setelah partial, sisa posisi bisa langsung SET BE.
+//====================================================================
+string PartGV()
+  {
+   return("TPSL_PART_" + _Symbol + "_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)));
+  }
+
+// teks isian -> mode & nilai; false kalau tidak valid
+bool ParsePartial(string s, bool &pct, double &val)
+  {
+   StringTrimLeft(s);
+   StringTrimRight(s);
+   StringToLower(s);
+   StringReplace(s, ",", ".");
+   StringReplace(s, "lot", "");
+   StringReplace(s, " ", "");
+   pct = (StringFind(s, "%") >= 0);
+   StringReplace(s, "%", "");
+   if(s == "")
+      return(false);
+   val = StringToDouble(s);
+   if(pct)
+      return(val > 0 && val <= 100);
+   return(val > 0);
+  }
+
+string PartialText()
+  {
+   if(g_partPct)
+      return(DoubleToString(g_partVal, (MathAbs(g_partVal - MathRound(g_partVal)) < 1e-9) ? 0 : 1) + "%");
+   return(DoubleToString(g_partVal, 2));
+  }
+
+void PartialSave()
+  {
+   GlobalVariableSet(PartGV(), g_partPct ? g_partVal : -g_partVal);   // persen disimpan positif, lot negatif
+  }
+
+void PartialInit()
+  {
+   if(!ParsePartial(Partial_Default, g_partPct, g_partVal))
+     {
+      g_partPct = true;
+      g_partVal = 50;
+     }
+   if(UninitializeReason() != REASON_PARAMETERS && GlobalVariableCheck(PartGV()))
+     {
+      double v = GlobalVariableGet(PartGV());
+      if(v > 0)
+        {
+         g_partPct = true;
+         g_partVal = v;
+        }
+      else if(v < 0)
+        {
+         g_partPct = false;
+         g_partVal = -v;
+        }
+     }
+   PartialSave();
+  }
+
+// kotak isian selesai diketik (Enter / klik di luar)
+void PartialEdited()
+  {
+   string s   = ObjectGetString(0, EDIT_PARTIAL, OBJPROP_TEXT);
+   bool   pct = true;
+   double val = 0;
+   if(ParsePartial(s, pct, val))
+     {
+      g_partPct = pct;
+      g_partVal = val;
+      PartialSave();
+      PrintFormat("PARTIAL diatur ke %s (%s).", PartialText(),
+                  g_partPct ? "persen dari tiap posisi" : "total lot, mulai dari posisi paling untung");
+     }
+   else
+      PrintFormat("PARTIAL: isian '%s' tidak valid (contoh: 50%% atau 0.05). Tetap %s.", s, PartialText());
+   ObjectSetString(0, EDIT_PARTIAL, OBJPROP_TEXT, PartialText());
+   ChartRedraw(0);
+  }
+
+void PartialClicked()
+  {
+   if(!TradeAllowed())
+     {
+      Alert("PARTIAL butuh tombol Algo Trading menyala + 'Allow Algo Trading' di properti EA.");
+      return;
+     }
+
+   double step   = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double minVol = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   int    digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   if(step <= 0)
+      step = 0.01;
+   if(minVol <= 0)
+      minVol = step;
+   int vd = (int)MathMax(0, MathCeil(-MathLog10(step) - 1e-9));   // jumlah desimal lot (0.01 -> 2)
+
+//--- posisi simbol ini
+   ulong  tk[];
+   double vol[], pr[], op[];
+   bool   bu[];
+   int    n = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol)
+         continue;
+      ArrayResize(tk, n + 1);
+      ArrayResize(vol, n + 1);
+      ArrayResize(pr, n + 1);
+      ArrayResize(op, n + 1);
+      ArrayResize(bu, n + 1);
+      tk[n]  = t;
+      vol[n] = PositionGetDouble(POSITION_VOLUME);
+      pr[n]  = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      op[n]  = PositionGetDouble(POSITION_PRICE_OPEN);
+      bu[n]  = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      n++;
+     }
+   if(n == 0)
+     {
+      MessageBox("Tidak ada posisi " + _Symbol + ".", "PARTIAL", MB_OK | MB_ICONINFORMATION);
+      return;
+     }
+
+//--- volume yang ditutup per posisi (dibulatkan ke bawah ke step lot)
+   double cl[];
+   ArrayResize(cl, n);
+   ArrayInitialize(cl, 0);
+   string note = "";
+   if(g_partPct)
+     {
+      for(int i = 0; i < n; i++)
+        {
+         double c = MathFloor(vol[i] * g_partVal / 100.0 / step + 1e-9) * step;
+         cl[i] = (c >= minVol - 1e-9) ? NormalizeDouble(c, vd) : 0;
+        }
+     }
+   else
+     {
+      int ord[];
+      ArrayResize(ord, n);
+      for(int i = 0; i < n; i++)
+         ord[i] = i;
+      for(int i = 0; i < n - 1; i++)   // urutkan: paling untung dulu
+         for(int j = i + 1; j < n; j++)
+            if(pr[ord[j]] > pr[ord[i]])
+              {
+               int tmp = ord[i];
+               ord[i]  = ord[j];
+               ord[j]  = tmp;
+              }
+      double total = 0;
+      for(int i = 0; i < n; i++)
+         total += vol[i];
+      double left = g_partVal;
+      if(left > total + 1e-9)
+        {
+         note = "Diminta " + DoubleToString(g_partVal, vd) + " lot, total posisi hanya " +
+                DoubleToString(total, vd) + " lot -> semua ditutup.\n\n";
+         left = total;
+        }
+      for(int k = 0; k < n && left >= minVol - 1e-9; k++)
+        {
+         int    i = ord[k];
+         double c = MathFloor(MathMin(left, vol[i]) / step + 1e-9) * step;
+         if(c < minVol - 1e-9)
+            continue;
+         cl[i] = NormalizeDouble(c, vd);
+         left -= cl[i];
+        }
+     }
+
+//--- rincian untuk konfirmasi
+   string lines = "", skip = "";
+   double lock  = 0;
+   int    todo  = 0;
+   for(int i = 0; i < n; i++)
+     {
+      string head = (bu[i] ? "BUY " : "SELL ") + DoubleToString(vol[i], vd) + " @" + DoubleToString(op[i], digits);
+      if(cl[i] <= 0)
+        {
+         skip += head + (g_partPct ? " -> terlalu kecil untuk dibagi\n" : " -> tidak disentuh\n");
+         continue;
+        }
+      double part = pr[i] * cl[i] / vol[i];   // perkiraan P/L bagian yang ditutup
+      double rest = vol[i] - cl[i];
+      lock += part;
+      todo++;
+      lines += head + " -> tutup " + DoubleToString(cl[i], vd) +
+               (rest > 1e-9 ? ", sisa " + DoubleToString(rest, vd) : " (habis)") + " (" + Money(part) + ")\n";
+     }
+   if(todo == 0)
+     {
+      MessageBox("Tidak ada yang bisa ditutup dengan PARTIAL " + PartialText() + ":\n\n" + skip +
+                 "\nStep lot " + DoubleToString(step, vd) + ", minimal " + DoubleToString(minVol, vd) + ".",
+                 "PARTIAL", MB_OK | MB_ICONINFORMATION);
+      return;
+     }
+
+   string q = "PARTIAL " + PartialText() + (g_partPct ? " dari tiap posisi" : " total, mulai dari posisi paling untung") +
+              ":\n\n" + note + lines;
+   if(skip != "")
+      q += "\n" + skip;
+   q += "\nP/L yang dikunci: " + Money(lock) + " (perkiraan).";
+   if(Partial_ThenBE)
+      q += "\nSetelah itu sisa posisi di-SET BE.";
+   q += "\n\nLanjut?";
+   if(MessageBox(q, "PARTIAL", MB_YESNO | MB_ICONQUESTION) != IDYES)
+     {
+      Print("PARTIAL dibatalkan.");
+      return;
+     }
+
+//--- eksekusi
+   int done = 0, failed = 0;
+   for(int i = 0; i < n; i++)
+     {
+      if(cl[i] <= 0)
+         continue;
+      bool ok = (cl[i] >= vol[i] - 1e-9) ? trade.PositionClose(tk[i]) : trade.PositionClosePartial(tk[i], cl[i]);
+      if(ok)
+         done++;
+      else
+        {
+         failed++;
+         PrintFormat("PARTIAL gagal #%I64u (%s lot): %u %s", tk[i], DoubleToString(cl[i], vd),
+                     trade.ResultRetcode(), trade.ResultRetcodeDescription());
+        }
+     }
+   PrintFormat("PARTIAL %s selesai: %d posisi ditutup sebagian, %d gagal.", PartialText(), done, failed);
+   if(failed > 0)
+      Alert(StringFormat("PARTIAL: %d posisi GAGAL ditutup - cek tab Experts.", failed));
+   if(done > 0 && Partial_ThenBE)
+      g_pendingBEAt = GetTickCount() + 700;   // tunggu daftar posisi diperbarui, lalu SET BE di OnTimer
   }
 
 // CLOSE ALL TIDAK PERNAH dihalangi rem harian: menutup posisi selalu boleh, yang dikunci hanya entry baru
@@ -2295,7 +2626,8 @@ int OnInit()
    if(PanMode != PAN_OFF)
       ChartSetInteger(0, CHART_EVENT_MOUSE_MOVE, true);   // perlu untuk geser chart atas-bawah
    TrailInit();
-   PrintFormat("TPSL_Sound v3.00 aktif untuk %s. Trailing stop %s.", _Symbol, g_tsOn ? "ON" : "OFF");
+   PartialInit();
+   PrintFormat("TPSL_Sound v3.10 aktif untuk %s. Trailing stop %s. PARTIAL %s.", _Symbol, g_tsOn ? "ON" : "OFF", PartialText());
    ApplyAutoSLTP();
    RecalcToday();
    LoadLock();
@@ -2309,8 +2641,11 @@ void OnDeinit(const int reason)
   {
    EventKillTimer();
    ObjectsDeleteAll(0, PFX);
-   if(reason == REASON_REMOVE)
-      GlobalVariableDel(TrailGV());   // EA dilepas -> dipasang lagi nanti mulai dari input TS_Enable
+   if(reason == REASON_REMOVE)   // EA dilepas -> dipasang lagi nanti mulai dari input TS_Enable & Partial_Default
+     {
+      GlobalVariableDel(TrailGV());
+      GlobalVariableDel(PartGV());
+     }
    ChartRedraw(0);
   }
 
@@ -2324,6 +2659,12 @@ void OnTimer()
   {
    if(CheckReload())
       return;   // EA sedang dimuat ulang ke versi baru
+   if(g_pendingBEAt != 0 && GetTickCount() >= g_pendingBEAt)   // SET BE otomatis setelah PARTIAL
+     {
+      g_pendingBEAt = 0;
+      if(SymbolPositions() > 0)
+         SetBE(false);
+     }
    ApplyAutoSLTP();
    ManageBETS();
    if(g_todayDirty || TimeLocal() - g_todayCalcAt >= 5)
@@ -2381,6 +2722,20 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       ChartRedraw(0);
       SetBEClicked();
       UpdatePL();
+     }
+
+   if(id == CHARTEVENT_OBJECT_CLICK && sparam == BTN_PARTIAL)
+     {
+      ObjectSetInteger(0, BTN_PARTIAL, OBJPROP_STATE, false);
+      ChartRedraw(0);
+      PartialClicked();
+      UpdatePL();
+     }
+
+   if(id == CHARTEVENT_OBJECT_ENDEDIT && sparam == EDIT_PARTIAL)
+     {
+      PartialEdited();
+      UpdatePL();   // tooltip PARTIAL ikut nilai baru
      }
   }
 
