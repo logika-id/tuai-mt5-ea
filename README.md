@@ -52,3 +52,4 @@ Ada di header `TPSL_Sound.mq5`, mulai v2.40:
 - **v2.70**: tombol TRAIL ON/OFF untuk menyalakan atau mematikan trailing stop langsung dari chart.
 - **v2.80**: setelah UPDATE EA, EA memuat ulang dirinya sendiri ke versi baru. Sebelumnya compile lewat `update.bat` tidak me-reload EA di chart.
 - **v2.90**: kartu info pindah ke pojok kiri bawah, dan baris tombol pindah ke atas kartu.
+- **v2.91**: perbaikan teks kartu yang hilang tertutup latar setelah reload. Objek EA tidak lagi ikut tersimpan di template reload, dan objek sisa template dibuang saat EA mulai.

@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| TPSL_Sound.mq5  v2.90  (TAN_CUSTOM_CHART)                         |
+//| TPSL_Sound.mq5  v2.91  (TAN_CUSTOM_CHART)                         |
 //| - Geser chart bebas atas-bawah (Shift + drag, bisa diatur)        |
 //| - Suara saat posisi kena TP / SL / Stop Out                       |
 //| - Suara saat TP/SL posisi digeser                                 |
@@ -15,6 +15,7 @@
 //| - Tombol TRAIL ON/OFF untuk trailing stop dari chart (v2.70)      |
 //| - UPDATE EA memuat ulang EA otomatis setelah compile (v2.80)      |
 //| - Kartu info di kiri bawah, baris tombol di atasnya (v2.90)       |
+//| - Fix: teks kartu tertutup latar setelah reload (v2.91)           |
 //| - Untung/rugi di garis SL & TP kalau tersentuh                    |
 //| - P/L hari ini + progres target harian                            |
 //| - Rem harian: kunci entry baru saat batas rugi / target tercapai  |
@@ -24,7 +25,7 @@
 //| Pasang di SATU chart saja, yaitu chart simbol yang ditradingkan.  |
 //+------------------------------------------------------------------+
 #property copyright   "Tan"
-#property version     "2.90"
+#property version     "2.91"
 #property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, info P/L & risk, rem harian, berita, Close All, Update EA."
 
 #include <Trade\Trade.mqh>
@@ -1879,6 +1880,11 @@ bool CheckReload()
       return(false);
    FileDelete(RELOAD_MARK);
 
+   // objek EA jangan ikut tersimpan di template: kalau ikut, urutan gambarnya kacau setelah dimuat
+   // ulang (latar kartu menutupi teks). EA versi baru menggambar semuanya lagi dari awal.
+   ObjectsDeleteAll(0, PFX);
+   g_cardDrawn = 0;
+
    if(ChartSaveTemplate(0, RELOAD_TPL) && ChartApplyTemplate(0, RELOAD_TPL + ".tpl"))
      {
       Print("UPDATE EA: versi baru sudah di-compile, EA dimuat ulang...");
@@ -2082,6 +2088,9 @@ void HandlePan(const int x, const int y, const string sparam)
 //====================================================================
 int OnInit()
   {
+   // buang objek EA sisa template (reload UPDATE EA / template chart) supaya urutan gambar benar:
+   // latar kartu dibuat lebih dulu, teks di atasnya
+   ObjectsDeleteAll(0, PFX);
    trade.LogLevel(LOG_LEVEL_ERRORS);
    trade.SetTypeFillingBySymbol(_Symbol);
    trade.SetDeviationInPoints(CloseAll_Deviation);
@@ -2089,7 +2098,7 @@ int OnInit()
    if(PanMode != PAN_OFF)
       ChartSetInteger(0, CHART_EVENT_MOUSE_MOVE, true);   // perlu untuk geser chart atas-bawah
    TrailInit();
-   PrintFormat("TPSL_Sound v2.90 aktif untuk %s. Trailing stop %s.", _Symbol, g_tsOn ? "ON" : "OFF");
+   PrintFormat("TPSL_Sound v2.91 aktif untuk %s. Trailing stop %s.", _Symbol, g_tsOn ? "ON" : "OFF");
    ApplyAutoSLTP();
    RecalcToday();
    LoadLock();
