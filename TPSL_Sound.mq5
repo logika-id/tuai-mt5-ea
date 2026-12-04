@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| TPSL_Sound.mq5  v3.25  (TAN_CUSTOM_CHART)                         |
+//| TPSL_Sound.mq5  v3.26  (TAN_CUSTOM_CHART)                         |
 //| - Geser chart bebas atas-bawah (Shift + drag, bisa diatur)        |
 //| - Suara saat posisi kena TP / SL / Stop Out                       |
 //| - Suara saat TP/SL posisi digeser                                 |
@@ -24,6 +24,7 @@
 //| - Running P/L hari ini: P/L tutup + floating posisi (v3.23)       |
 //| - Tombol AUTO BE ON/OFF; auto BE & trailing awalnya OFF (v3.24)   |
 //| - Kartu: floating simbol ini + rincian per posisi (v3.25)         |
+//| - Kartu: seksi POSISI, HARI INI ringkas $ % Rp (v3.26)            |
 //| - Untung/rugi di garis SL & TP kalau tersentuh                    |
 //| - P/L hari ini + progres target harian                            |
 //| - Rem harian: kunci entry baru saat batas rugi / target tercapai  |
@@ -33,7 +34,7 @@
 //| Pasang di SATU chart saja, yaitu chart simbol yang ditradingkan.  |
 //+------------------------------------------------------------------+
 #property copyright   "Tan"
-#property version     "3.25"
+#property version     "3.26"
 #property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, auto BE & trailing (tombol ON/OFF), Set BE, Partial, info P/L & risk, history hari ini, rem harian, berita, Close All, Update EA."
 
 #include <Trade\Trade.mqh>
@@ -87,7 +88,7 @@ input color  Card_BorderColor = C'58,66,80';    // Warna garis tepi & pemisah
 input color  Card_HeaderColor = C'110,124,145'; // Warna judul seksi (AKUN, HARI INI, PASAR)
 input color  Card_KeyColor    = C'140,148,160'; // Warna nama baris
 input color  Card_TextColor   = C'225,228,234'; // Warna nilai netral
-input int    Card_PosRows     = 5;              // Rincian floating per posisi di kartu kalau >1 posisi: maks baris (0 = hanya total)
+input int    Card_PosRows     = 5;              // Seksi POSISI di kartu: maks baris per posisi (0 = hanya total)
 
 input group "Rem harian"
 input bool   Guard_Enable       = true;     // Aktifkan rem harian
@@ -661,18 +662,6 @@ double DayPctWithFloating()
    return(base > 0 ? (g_todayPL + FloatingScope()) / base * 100.0 : 0);
   }
 
-// " (+0.18% / 3%)": persen hari ini + target harian (kalau DailyTargetPct > 0)
-string DayPctText(const double pct)
-  {
-   string s = " (" + Signed(pct, 2) + "%";
-   if(DailyTargetPct > 0)
-     {
-      int td = (MathAbs(DailyTargetPct - MathRound(DailyTargetPct)) < 1e-9) ? 0 : 1;
-      s += " / " + DoubleToString(DailyTargetPct, td) + "%";
-     }
-   return(s + ")");
-  }
-
 string GVName(const string key)
   {
    return("TPSL_LOCK_" + key + "_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)));
@@ -1241,6 +1230,21 @@ void CardHeader(const string title)
    CardAdd(1, title, "", Card_HeaderColor);
   }
 
+// judul seksi + teks kecil rata kanan di barisnya (mis. "2 trade | target 3%")
+void CardHeaderR(const string title, const string right, const color rclr)
+  {
+   CardAdd(1, title, right, rclr);
+  }
+
+// tambah spasi di kiri sampai panjang w karakter (font kartu Consolas -> kolom angka jadi lurus)
+string PadLeft(const string str, const int w)
+  {
+   string out = str;
+   while(StringLen(out) < w)
+      out = " " + out;
+   return(out);
+  }
+
 void CardBanner(const string text, const color clr)
   {
    CardAdd(2, text, "", clr);
@@ -1313,6 +1317,8 @@ int CardDraw()
          keyW = MathMax(keyW, TextW(g_cKey[i]));
          valW = MathMax(valW, TextW(g_cVal[i]));
         }
+      else if(g_cKind[i] == 1 && g_cVal[i] != "")
+         fullW = MathMax(fullW, TextW(g_cKey[i]) + gap + TextW(g_cVal[i]));
       else
          fullW = MathMax(fullW, TextW(g_cKey[i]));
      }
@@ -1368,8 +1374,13 @@ int CardDraw()
         }
       else
         {
-         SetLabel(kn, CORNER_LEFT_LOWER, ANCHOR_LEFT_UPPER, mar + pad, top - y, g_cKey[i], g_cClr[i]);
-         ObjectDelete(0, vn);
+         // judul seksi: nama selalu warna judul, teks kanan (kalau ada) warna g_cClr; spanduk: warna g_cClr
+         SetLabel(kn, CORNER_LEFT_LOWER, ANCHOR_LEFT_UPPER, mar + pad, top - y, g_cKey[i],
+                  g_cKind[i] == 1 ? Card_HeaderColor : g_cClr[i]);
+         if(g_cKind[i] == 1 && g_cVal[i] != "")
+            SetLabel(vn, CORNER_LEFT_LOWER, ANCHOR_RIGHT_UPPER, mar + w - pad, top - y, g_cVal[i], g_cClr[i]);
+         else
+            ObjectDelete(0, vn);
         }
       y += lh;
      }
@@ -2066,9 +2077,11 @@ string RiskText(const bool hasSL, const double pSL, const bool hasTP, const doub
    return(s);
   }
 
-// rincian floating per posisi di kartu (dipanggil hanya kalau > 1 posisi): urut dari posisi
-// paling lama, maksimal Card_PosRows baris; sisanya digabung jadi satu baris "+n lainnya"
-void CardPosRows(const bool &buy[], const double &vol[], const double &entry[], const double &pl[], const long &tm[])
+// baris seksi POSISI di kartu: satu baris per posisi (arah, lot, entry, floating), urut dari posisi
+// paling lama, maksimal Card_PosRows baris (sisanya digabung jadi "+n lainnya"), lalu baris Total
+// kalau > 1 posisi. Kolom uang dibuat sama lebar supaya kolom harga entry lurus.
+void CardPosRows(const bool &buy[], const double &vol[], const double &entry[], const double &pl[], const long &tm[],
+                 const double total)
   {
    int n = ArraySize(pl);
    int ord[];
@@ -2083,20 +2096,25 @@ void CardPosRows(const bool &buy[], const double &vol[], const double &entry[], 
         }
       ord[j + 1] = i;
      }
-   int shown = MathMin(n, Card_PosRows);
+   int shown = MathMin(n, MathMax(Card_PosRows, 0));
+   int w     = 0;   // lebar kolom uang (karakter)
+   for(int i = 0; i < shown; i++)
+      w = MathMax(w, StringLen(Money(pl[ord[i]])));
    for(int i = 0; i < shown; i++)
      {
       int k = ord[i];
-      CardRow(StringFormat("  %s %.2f", buy[k] ? "BUY" : "SELL", vol[k]),
-              "@" + PriceText(entry[k]) + "  " + Money(pl[k]), PLColor(pl[k]));
+      CardRow(StringFormat("%s %.2f", buy[k] ? "BUY" : "SELL", vol[k]),
+              "@" + PriceText(entry[k]) + "  " + PadLeft(Money(pl[k]), w), PLColor(pl[k]));
      }
    if(n > shown)
      {
       double rest = 0;
       for(int i = shown; i < n; i++)
          rest += pl[ord[i]];
-      CardRow(StringFormat("  +%d lainnya", n - shown), Money(rest), PLColor(rest));
+      CardRow(StringFormat("+%d lainnya", n - shown), Money(rest), PLColor(rest));
      }
+   if(n > 1 || shown == 0)
+      CardRow("Total", Money(total), PLColor(total));
   }
 
 void UpdatePL()
@@ -2245,63 +2263,69 @@ void UpdatePL()
                  "% | belum dikunci", clrOrange);
      }
 
-   // akun: balance, equity (+ floating saat ada posisi), posisi simbol ini
+   // akun: balance & equity saja. Floating ada di seksi POSISI (simbol ini) dan ikut di baris
+   // Running seksi HARI INI (semua simbol kalau TodayAllSymbols ON)
    if(ShowPL)
      {
-      double bal = AccountInfoDouble(ACCOUNT_BALANCE);
-      double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
       CardHeader("AKUN");
-      CardRow("Balance", Amount(bal), Card_TextColor);
-      if(PositionsTotal() > 0)
-         CardRow("Equity", Amount(eq) + " (" + Money(eq - bal) + ")", PLColor(eq - bal));
-      else
-         CardRow("Equity", Amount(eq), Card_TextColor);
-      if(n > 0)
-        {
-         CardRow("Posisi", StringFormat("%d posisi | %.2f lot", n, totVol), Card_TextColor);
-         // floating posisi simbol ini (profit + swap, sama dengan label garis entry); Equity di atas = seluruh akun
-         CardRow("Floating", Money(totPL), PLColor(totPL));
-         if(n > 1 && Card_PosRows > 0)
-            CardPosRows(pBuy, pVol, pEntry, pPL, pTime);
-         CardRow("Ke TP", allTP ? Money(totTP) : "-", allTP ? PLColor(totTP) : Card_TextColor);
-         CardRow("Ke SL", allSL ? Money(totSL) : "-", allSL ? PLColor(totSL) : Card_TextColor);
-        }
+      CardRow("Balance", Amount(AccountInfoDouble(ACCOUNT_BALANCE)), Card_TextColor);
+      CardRow("Equity", Amount(AccountInfoDouble(ACCOUNT_EQUITY)), Card_TextColor);
      }
 
-   // hari ini
+   // posisi simbol ini: satu baris per posisi (floating = profit + swap, sama dengan label garis
+   // entry), Total kalau > 1 posisi, lalu untung kalau semua kena TP / rugi kalau semua kena SL
+   if(ShowPL && n > 0)
+     {
+      CardHeaderR("POSISI " + _Symbol, n > 1 ? StringFormat("%d posisi | %.2f lot", n, totVol) : "",
+                  Card_HeaderColor);
+      CardPosRows(pBuy, pVol, pEntry, pPL, pTime, totPL);
+      CardRow("Ke TP", allTP ? Money(totTP) : "-", allTP ? PLColor(totTP) : Card_TextColor);
+      CardRow("Ke SL", allSL ? Money(totSL) : "-", allSL ? PLColor(totSL) : Card_TextColor);
+     }
+
+   // hari ini: P/L tutup & running masing-masing satu baris ($  %  Rp) dengan kolom lurus;
+   // jumlah trade & target harian di judul seksi
    bool showLimit = (Guard_Enable && !g_locked && Guard_MaxLossPct > 0);
    if(ShowToday || showLimit)
      {
-      CardHeader("HARI INI");
+      bool   hit   = (ShowToday && DailyTargetPct > 0 && g_todayPct >= DailyTargetPct);   // target tercapai (P/L tutup)
+      string right = "";
       if(ShowToday)
         {
-         bool   idr = (IDR_Rate > 0 && AccountInfoString(ACCOUNT_CURRENCY) == "USD");
-         string txt = Money(g_todayPL) + DayPctText(g_todayPct);
-         color  clr = PLColor(g_todayPL);
-         if(DailyTargetPct > 0 && g_todayPct >= DailyTargetPct)
+         right = IntegerToString(g_todayTrades) + " trade";
+         if(DailyTargetPct > 0)
            {
-            clr = clrGold;
-            txt += " TERCAPAI";
+            int td = (MathAbs(DailyTargetPct - MathRound(DailyTargetPct)) < 1e-9) ? 0 : 1;
+            right += " | target " + DoubleToString(DailyTargetPct, td) + "%" + (hit ? " TERCAPAI" : "");
            }
-         CardRow("P/L tutup", txt, clr);
-         if(idr)
-            CardRow("Rp tutup", Rupiah(g_todayPL), clr);
-
+        }
+      CardHeaderR("HARI INI", right, hit ? clrGold : Card_HeaderColor);
+      if(ShowToday)
+        {
+         bool idr = (IDR_Rate > 0 && AccountInfoString(ACCOUNT_CURRENCY) == "USD");
          // running = P/L tutup + floating posisi yang masih terbuka (cakupan sama dengan rem harian).
          // Hanya tampil kalau ada posisi terbuka; tanpa posisi, running = P/L tutup.
-         bool hasOpen = (TodayAllSymbols ? PositionsTotal() > 0 : n > 0);
+         bool   hasOpen = (TodayAllSymbols ? PositionsTotal() > 0 : n > 0);
+         double running = hasOpen ? g_todayPL + FloatingScope() : 0;
+         double runPct  = hasOpen ? DayPctWithFloating() : 0;
+         string m1 = Money(g_todayPL);
+         string p1 = Signed(g_todayPct, 2) + "%";
+         string r1 = idr ? Rupiah(g_todayPL) : "";
+         string m2 = hasOpen ? Money(running) : "";
+         string p2 = hasOpen ? Signed(runPct, 2) + "%" : "";
+         string r2 = (hasOpen && idr) ? Rupiah(running) : "";
+         int    wm = MathMax(StringLen(m1), StringLen(m2));
+         int    wp = MathMax(StringLen(p1), StringLen(p2));
+         int    wr = MathMax(StringLen(r1), StringLen(r2));
+         CardRow("Tutup", PadLeft(m1, wm) + "  " + PadLeft(p1, wp) + (idr ? "  " + PadLeft(r1, wr) : ""),
+                 hit ? clrGold : PLColor(g_todayPL));
          if(hasOpen)
            {
-            double running = g_todayPL + FloatingScope();
-            double runPct  = DayPctWithFloating();
-            color  rclr    = PLColor(running);
+            color rclr = PLColor(running);
             if(DailyTargetPct > 0 && runPct >= DailyTargetPct)
                rclr = clrGold;   // kalau semua ditutup sekarang, target harian tercapai
-            CardRow("Running", Money(running) + DayPctText(runPct), rclr);
-            if(idr)
-               CardRow("Rp running", Rupiah(running), rclr);
+            CardRow("Running", PadLeft(m2, wm) + "  " + PadLeft(p2, wp) + (idr ? "  " + PadLeft(r2, wr) : ""), rclr);
            }
-         CardRow("Trade", IntegerToString(g_todayTrades), Card_TextColor);
         }
       if(showLimit)
         {
@@ -3352,7 +3376,7 @@ int OnInit()
    AutoBEInit();
    PartialInit();
    HistInit();
-   PrintFormat("TPSL_Sound v3.25 aktif untuk %s. Auto BE %s. Trailing stop %s. PARTIAL %s. History %s.", _Symbol,
+   PrintFormat("TPSL_Sound v3.26 aktif untuk %s. Auto BE %s. Trailing stop %s. PARTIAL %s. History %s.", _Symbol,
                g_beOn ? "ON" : "OFF", g_tsOn ? "ON" : "OFF", PartialText(), g_histOn ? "ON" : "OFF");
    ApplyAutoSLTP();
    RecalcToday();
