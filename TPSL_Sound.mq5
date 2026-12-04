@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| TPSL_Sound.mq5  v3.23  (TAN_CUSTOM_CHART)                         |
+//| TPSL_Sound.mq5  v3.24  (TAN_CUSTOM_CHART)                         |
 //| - Geser chart bebas atas-bawah (Shift + drag, bisa diatur)        |
 //| - Suara saat posisi kena TP / SL / Stop Out                       |
 //| - Suara saat TP/SL posisi digeser                                 |
@@ -22,6 +22,7 @@
 //| - Fix: compile error nama variabel ganda di SET BE (v3.21)        |
 //| - Auto BE sekali per posisi; SL boleh dilonggarkan manual (v3.22) |
 //| - Running P/L hari ini: P/L tutup + floating posisi (v3.23)       |
+//| - Tombol AUTO BE ON/OFF; auto BE & trailing awalnya OFF (v3.24)   |
 //| - Untung/rugi di garis SL & TP kalau tersentuh                    |
 //| - P/L hari ini + progres target harian                            |
 //| - Rem harian: kunci entry baru saat batas rugi / target tercapai  |
@@ -31,8 +32,8 @@
 //| Pasang di SATU chart saja, yaitu chart simbol yang ditradingkan.  |
 //+------------------------------------------------------------------+
 #property copyright   "Tan"
-#property version     "3.23"
-#property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, BE+trailing, Set BE, Partial, info P/L & risk, history hari ini, rem harian, berita, Close All, Update EA."
+#property version     "3.24"
+#property description "TAN_CUSTOM_CHART: suara TP/SL, SL/TP otomatis, auto BE & trailing (tombol ON/OFF), Set BE, Partial, info P/L & risk, history hari ini, rem harian, berita, Close All, Update EA."
 
 #include <Trade\Trade.mqh>
 
@@ -124,11 +125,12 @@ input bool   History_Default     = false;   // Status awal panel history (bisa d
 input int    History_Rows        = 10;      // Jumlah baris trade maksimal di panel (1..50, terbaru di atas)
 
 input group "Auto Breakeven + Trailing (hanya simbol chart ini)"
-input bool   BE_Enable     = true;          // Aktifkan auto breakeven (sekali per posisi; sesudahnya SL boleh digeser manual)
+input bool   BE_Enable     = false;         // Aktifkan auto breakeven (status awal; bisa diubah lewat tombol AUTO BE). Sekali per posisi
+input bool   ShowAutoBEBtn = true;          // Tampilkan tombol AUTO BE ON/OFF di chart
 input double BE_Trigger    = 1.5;           // Pindah SL ke entry saat harga sudah untung >= ini ($1.5)
 input double BE_Buffer     = 0.10;          // SL = entry + buffer, untuk menutup komisi ($0.10)
 input bool   ShowBEBtn     = true;          // Tombol SET BE: SL ke titik impas sekarang (gabungan kalau >1 posisi searah)
-input bool   TS_Enable     = true;          // Aktifkan trailing stop (status awal; bisa diubah lewat tombol TRAIL)
+input bool   TS_Enable     = false;         // Aktifkan trailing stop (status awal; bisa diubah lewat tombol TRAIL)
 input bool   ShowTrailBtn  = true;          // Tampilkan tombol TRAIL ON/OFF di chart
 input double TS_Start      = 3.0;           // Trailing mulai saat harga sudah untung >= ini ($3)
 input double TS_Distance   = 1.5;           // Jarak SL di belakang harga saat trailing ($1.5)
@@ -144,6 +146,7 @@ input string BE_Sound      = "news.wav";    // Suara saat breakeven terpasang ("
 #define BTN_CLOSE "TPSLPL_btn_close"
 #define BTN_UPDATE "TPSLPL_btn_update"
 #define BTN_TRAIL  "TPSLPL_btn_trail"
+#define BTN_AUTOBE "TPSLPL_btn_autobe"
 #define BTN_BE     "TPSLPL_btn_be"
 #define BTN_PARTIAL  "TPSLPL_btn_partial"
 #define EDIT_PARTIAL "TPSLPL_edit_partial"
@@ -168,7 +171,8 @@ datetime g_dayStart    = 0;      // awal hari (jam server broker)
 
 uint     g_selfModUntil = 0;     // GetTickCount(): sampai kapan perubahan SL dianggap buatan EA (tanpa bunyi)
 uint     g_betsCooldown = 0;     // jeda setelah gagal geser SL
-bool     g_tsOn         = true;  // trailing stop aktif (awal dari TS_Enable, diubah lewat tombol TRAIL)
+bool     g_tsOn         = false; // trailing stop aktif (awal dari TS_Enable, diubah lewat tombol TRAIL)
+bool     g_beOn         = false; // auto breakeven aktif (awal dari BE_Enable, diubah lewat tombol AUTO BE)
 bool     g_partPct      = true;  // PARTIAL: true = persen tiap posisi, false = total lot
 double   g_partVal      = 50;    // PARTIAL: persen (1..100) atau lot
 uint     g_pendingBEAt  = 0;     // GetTickCount(): SET BE otomatis setelah PARTIAL mulai saat ini (0 = tidak ada)
@@ -453,6 +457,8 @@ void ApplyAutoSLTP()
 //  tidak dipaksakan lagi -> sesudahnya SL boleh dilonggarkan manual. Tanda
 //  disimpan di Global Variable per tiket (bertahan saat EA di-reload) dan
 //  dibersihkan setelah posisinya tutup. Trailing (kalau ON) tetap mengetatkan.
+//  Auto BE dan trailing dinyalakan / dimatikan terpisah lewat tombol AUTO BE
+//  dan TRAIL (status awal dari input BE_Enable & TS_Enable, default OFF).
 //====================================================================
 string BEDoneGV(const ulong t)
   {
@@ -489,7 +495,7 @@ void CleanBEDone()
 
 void ManageBETS()
   {
-   if(!BE_Enable && !g_tsOn)
+   if(!g_beOn && !g_tsOn)
       return;
    if(GetTickCount() < g_betsCooldown)
       return;
@@ -521,7 +527,7 @@ void ManageBETS()
 
       double target = 0;       // SL yang diinginkan (0 = belum ada)
       bool   isBE   = false;
-      bool   beHit  = (BE_Enable && gain >= BE_Trigger);   // syarat auto BE terpenuhi
+      bool   beHit  = (g_beOn && gain >= BE_Trigger);      // syarat auto BE terpenuhi (tombol AUTO BE ON)
 
       if(beHit && !BEDone(t))   // sudah pernah BE -> tidak dipaksa lagi (SL boleh dilonggarkan manual)
         {
@@ -2387,7 +2393,7 @@ void DrawPartialEdit(const int x, const int y, const int w, const int h)
 
 // dua baris tombol di ATAS kartu (kiri bawah):
 //   baris atas  : [PARTIAL][50%] [SET BE] [CLOSE ALL]          <- hanya muncul kalau ada posisi
-//   baris bawah : [UPDATE EA] [TRAIL ON/OFF] [HISTORY ON/OFF]  <- selalu ada, tepat di atas kartu
+//   baris bawah : [UPDATE EA] [AUTO BE ON/OFF] [TRAIL ON/OFF] [HISTORY ON/OFF]  <- selalu ada, tepat di atas kartu
 // posisi masing-masing TETAP, jadi muncul/hilangnya tombol posisi tidak menggeser tombol lain
 // base = jarak tepi bawah chart ke sisi atas kartu
 void DrawButtons(const int base)
@@ -2398,6 +2404,7 @@ void DrawButtons(const int base)
    int    wB    = (int)MathRound(80 * sc);
    int    wP    = (int)MathRound(80 * sc);
    int    wE    = (int)MathRound(56 * sc);
+   int    wA    = (int)MathRound(110 * sc);
    int    wT    = (int)MathRound(95 * sc);
    int    wU    = (int)MathRound(90 * sc);
    int    wH    = (int)MathRound(112 * sc);
@@ -2405,7 +2412,8 @@ void DrawButtons(const int base)
    // baris bawah (pengaturan)
    int    yA    = base + gap + h;        // jarak tepi bawah chart ke sisi atas tombol
    int    xU    = PANEL_MARGIN;          // UPDATE EA: paling kiri, rata dengan kartu
-   int    xT    = xU + wU + gap;         // TRAIL
+   int    xA    = xU + wU + gap;         // AUTO BE
+   int    xT    = xA + wA + gap;         // TRAIL
    int    xH    = xT + wT + gap;         // HISTORY: kanan TRAIL
    // baris atas (aksi posisi)
    int    yB    = yA + gap + h;
@@ -2445,6 +2453,20 @@ void DrawButtons(const int base)
      }
    else
       ObjectDelete(0, BTN_CLOSE);   // tidak ada yang bisa ditutup -> tombol disembunyikan
+
+   if(ShowAutoBEBtn)
+     {
+      if(g_beOn)
+         DrawButton(BTN_AUTOBE, xA, yA, wA, h, "AUTO BE: ON", C'0,120,80', clrWhite, C'0,85,55');
+      else
+         DrawButton(BTN_AUTOBE, xA, yA, wA, h, "AUTO BE: OFF", C'45,52,64', Card_KeyColor, Card_BorderColor);
+      ObjectSetString(0, BTN_AUTOBE, OBJPROP_TOOLTIP,
+                      StringFormat("Auto breakeven %s: SL ke entry + %.2f saat untung >= %.2f, sekali per posisi. Klik untuk %s.",
+                                   g_beOn ? "ON" : "OFF", BE_Buffer, BE_Trigger, g_beOn ? "mematikan" : "menyalakan"));
+      right = MathMax(right, xA + wA);
+     }
+   else
+      ObjectDelete(0, BTN_AUTOBE);
 
    if(ShowTrailBtn)
      {
@@ -2511,6 +2533,8 @@ void DrawButtons(const int base)
       slot = MathMax(slot, xC + wC);
    if(ShowUpdateBtn)
       slot = MathMax(slot, xU + wU);
+   if(ShowAutoBEBtn)
+      slot = MathMax(slot, xA + wA);
    if(ShowTrailBtn)
       slot = MathMax(slot, xT + wT);
    if(ShowHistoryBtn)
@@ -2622,6 +2646,37 @@ void TrailToggle()
       PrintFormat("Trailing stop ON (tombol TRAIL): SL ikut digeser saat untung >= %.2f.", TS_Start);
    else
       Print("Trailing stop OFF (tombol TRAIL): SL yang sudah digeser tetap di tempatnya.");
+  }
+
+//====================================================================
+//  TOMBOL AUTO BE ON/OFF
+//  Sama seperti TRAIL: status disimpan di Global Variable terminal supaya
+//  bertahan saat EA di-update, ganti timeframe, atau MT5 restart. Kembali ke
+//  input BE_Enable kalau input EA diubah atau EA dilepas lalu dipasang lagi.
+//  Tidak mempengaruhi tombol SET BE maupun SET BE otomatis setelah PARTIAL.
+//====================================================================
+string AutoBEGV()
+  {
+   return("TPSL_ABE_" + _Symbol + "_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)));
+  }
+
+void AutoBEInit()
+  {
+   g_beOn = BE_Enable;
+   if(UninitializeReason() != REASON_PARAMETERS && GlobalVariableCheck(AutoBEGV()))
+      g_beOn = (GlobalVariableGet(AutoBEGV()) != 0.0);
+   GlobalVariableSet(AutoBEGV(), g_beOn ? 1.0 : 0.0);
+  }
+
+void AutoBEToggle()
+  {
+   g_beOn = !g_beOn;
+   GlobalVariableSet(AutoBEGV(), g_beOn ? 1.0 : 0.0);
+   if(g_beOn)
+      PrintFormat("Auto breakeven ON (tombol AUTO BE): SL ke entry + %.2f saat untung >= %.2f, sekali per posisi.",
+                  BE_Buffer, BE_Trigger);
+   else
+      Print("Auto breakeven OFF (tombol AUTO BE): SL yang sudah di titik impas tetap di tempatnya.");
   }
 
 //====================================================================
@@ -3240,10 +3295,11 @@ int OnInit()
    if(PanMode != PAN_OFF)
       ChartSetInteger(0, CHART_EVENT_MOUSE_MOVE, true);   // perlu untuk geser chart atas-bawah
    TrailInit();
+   AutoBEInit();
    PartialInit();
    HistInit();
-   PrintFormat("TPSL_Sound v3.23 aktif untuk %s. Trailing stop %s. PARTIAL %s. History %s.", _Symbol,
-               g_tsOn ? "ON" : "OFF", PartialText(), g_histOn ? "ON" : "OFF");
+   PrintFormat("TPSL_Sound v3.24 aktif untuk %s. Auto BE %s. Trailing stop %s. PARTIAL %s. History %s.", _Symbol,
+               g_beOn ? "ON" : "OFF", g_tsOn ? "ON" : "OFF", PartialText(), g_histOn ? "ON" : "OFF");
    ApplyAutoSLTP();
    RecalcToday();
    if(g_histOn)
@@ -3259,9 +3315,10 @@ void OnDeinit(const int reason)
   {
    EventKillTimer();
    ObjectsDeleteAll(0, PFX);
-   if(reason == REASON_REMOVE)   // EA dilepas -> dipasang lagi nanti mulai dari input TS_Enable, Partial_Default & History_Default
+   if(reason == REASON_REMOVE)   // EA dilepas -> dipasang lagi nanti mulai dari input BE_Enable, TS_Enable, Partial_Default & History_Default
      {
       GlobalVariableDel(TrailGV());
+      GlobalVariableDel(AutoBEGV());
       GlobalVariableDel(PartGV());
       GlobalVariableDel(HistGV());
      }
@@ -3340,6 +3397,13 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
      {
       ObjectSetInteger(0, BTN_TRAIL, OBJPROP_STATE, false);
       TrailToggle();
+      UpdatePL();   // warna & teks tombol langsung berubah
+     }
+
+   if(id == CHARTEVENT_OBJECT_CLICK && sparam == BTN_AUTOBE)
+     {
+      ObjectSetInteger(0, BTN_AUTOBE, OBJPROP_STATE, false);
+      AutoBEToggle();
       UpdatePL();   // warna & teks tombol langsung berubah
      }
 
